@@ -32,7 +32,7 @@
 - **Swift Package Manager**（非 Xcode 工程），以便全程 `swift build` / `swift test` 自动化。
 - 语言：Swift 6（工具链 6.3+），平台 `.macOS(.v14)`（需要 `@Observable` 与 `ContentUnavailableView`）。
 - 依赖：仅 `Foundation`（POSIX socket）+ `SwiftUI` + `AppKit`（`NSWorkspace`）。无第三方依赖。
-- 测试框架：XCTest（对 socket / 线程行为最稳）。
+- 测试：用一个**无依赖的断言式 check 可执行 target**（`MacEverythingChecks`），`swift run MacEverythingChecks` 运行、失败时退出码非 0。原因：本机仅装了 Command Line Tools（无完整 Xcode），`XCTest` / `Testing` 模块均不可用，`swift test` 跑不起来；check 可执行 target 只依赖 Swift 工具链，任何环境都能 headless 验证（装了 Xcode 也照跑）。
 - 运行时前置：`mac-everything-daemon` 已在运行。
 
 ### 包结构（决定可测试边界）
@@ -45,21 +45,20 @@ ui/                                  (Swift package 根，置于仓库 ui/ 子�
 │   │   ├── WireTypes.swift          //   SearchRequest / SearchResponse / DaemonError / FileQuerying
 │   │   ├── DaemonClient.swift       //   socket 帧协议桥接 + query()  ← 唯一有技术含量处
 │   │   └── SearchModel.swift        //   @MainActor @Observable ViewModel：防抖+取消+状态
-│   └── MacEverythingUI/             // 可执行 target：仅 SwiftUI 视图 + @main（不可单测部分）
-│       ├── MacEverythingUIApp.swift //   @main App { WindowGroup { SearchView() } }
-│       └── SearchView.swift         //   SwiftUI 视图
-└── Tests/
-    └── MacEverythingKitTests/
-        ├── FakeDaemon.swift         //   进程内假 Unix socket server，说同款帧协议
-        ├── StubClient.swift         //   FileQuerying 的可控 stub（驱动 SearchModel 测试）
-        ├── WireTypesTests.swift     //   JSON 线格式契约测试
-        ├── DaemonClientTests.swift  //   对 FakeDaemon 跑 happy-path / 错误 / 取消
-        └── SearchModelTests.swift   //   stub 驱动：空查询清空 / notRunning→daemonDown / 结果落地
+│   ├── MacEverythingUI/             // 可执行 target：仅 SwiftUI 视图 + @main（不可单测部分）
+│   │   ├── MacEverythingUIApp.swift //   @main App { WindowGroup { SearchView() } }
+│   │   └── SearchView.swift         //   SwiftUI 视图
+│   └── MacEverythingChecks/         // 可执行 target：断言式自检（替代 XCTest）
+│       ├── Harness.swift            //   CheckRunner：check(cond, msg) + 计数 + 退出码
+│       ├── FakeDaemon.swift         //   进程内假 Unix socket server，说同款帧协议
+│       ├── StubClient.swift         //   FileQuerying 的可控 stub（驱动 SearchModel 自检）
+│       └── main.swift               //   依次跑 wire / daemon-client / search-model 各组 check
 ```
 
 **职责边界**：
-- `MacEverythingKit` 不依赖 SwiftUI/AppKit，仅 `Foundation` + `Observation`，因此可在 `swift test`（headless）下完整单测，无需真实 daemon、无需 GUI。`SearchModel` 用 `@Observable`（来自 `Observation`，非 SwiftUI），故可放入库 target 并被单测。
-- `MacEverythingUI` 依赖 `MacEverythingKit`，只承载 SwiftUI 视图与 `@main`；GUI 视图不做单元测试，靠 `swift build` 通过 + 手动联调验收。
+- `MacEverythingKit` 不依赖 SwiftUI/AppKit，仅 `Foundation` + `Observation`，其公开 API 可被 `MacEverythingChecks` 完整自检，无需真实 daemon、无需 GUI。`SearchModel` 用 `@Observable`（来自 `Observation`，非 SwiftUI），故可放入库 target。
+- `MacEverythingUI` 依赖 `MacEverythingKit`，只承载 SwiftUI 视图与 `@main`；GUI 视图不做自动化检查，靠 `swift build` 通过 + 手动联调验收。
+- `MacEverythingChecks` 依赖 `MacEverythingKit`（普通 `import`，故被检 API 必须 `public`），`swift run MacEverythingChecks` 全跑、有失败则 `exit(1)`。
 - `SearchModel` 通过协议 `FileQuerying`（`DaemonClient` 遵从）注入查询能力，使其映射逻辑（空查询清空、`.notRunning` → `daemonDown`）可用 stub 单测，不必起真 daemon。
 
 ## 4. 架构与数据流
@@ -114,15 +113,16 @@ daemon 恢复后：用户再次改查询即重试，成功则 `daemonDown=false`
 
 ## 7. 测试策略
 
-- **WireTypes**：编码一个 `SearchRequest`，断言 JSON 含 `"mode":"Substr"`（及 `"Glob"`）、`"case_sensitive"`（snake_case）；解码 `{"paths":[...],"done":...}` 得到正确结构。这把「协议漂移」风险钉死在编译/测试期。
-- **DaemonClient**：用 `FakeDaemon`（进程内 Unix socket server，bind 到临时路径，后台 accept，读 4 字节长度+JSON、回多批响应、末批 `done=true`）跑：
-  1. happy-path 多批流式：客户端 `onBatch` 累计得到全部路径，按序、无遗漏。
+所有自动化检查放在 `MacEverythingChecks` 可执行 target，`swift run MacEverythingChecks` 运行，任一断言失败则进程 `exit(1)`。不依赖 XCTest/Testing（本机无 Xcode），不依赖真实 daemon。
+
+- **WireTypes**：编码一个 `SearchRequest`，断言 JSON 含 `"mode":"Substr"`（及 `"Glob"`）、`"case_sensitive"`（snake_case）；解码 `{"paths":[...],"done":...}` 得到正确结构。把「协议漂移」风险钉死在自检里。
+- **DaemonClient**：用 `FakeDaemon`（进程内 Unix socket server，bind 到 `/tmp` 短临时路径，后台 accept，读 4 字节长度+JSON、回多批响应、末批 `done=true`）跑：
+  1. happy-path 多批流式：`onBatch` 累计得到全部路径，按序、无遗漏。
   2. `notRunning`：连一个不存在的 socket 路径 → 抛 `.notRunning`。
   3. `closed`：server 发一半就关连接 → 抛 `.closed`，不崩溃。
   4. 取消：`isCancelled` 返回 true 时尽快停止，不再回调。
-- **SearchModel**（用 stub `FileQuerying`）：空查询清空结果；stub 抛 `.notRunning` → `daemonDown=true`；stub 返回路径 → `results` 落地。防抖间隔做成可注入，测试用极小值避免拖慢/不稳。
-- **SwiftUI 视图**：不单测；以 `swift build` 通过 + 手动联调（步骤见计划）验收。
-- **不依赖真实 daemon**：以上所有自动化测试均用 FakeDaemon / stub，`swift test` 可在 CI / headless 下全绿。
+- **SearchModel**（用 stub `FileQuerying` + `debounceMs: 0` + `awaitCurrentSearch()`）：空查询清空结果；stub 抛 `.notRunning` → `daemonDown=true`；stub 返回路径 → `results` 落地；切 Glob/Aa 会重查。
+- **SwiftUI 视图**：不做自动检查；以 `swift build` 通过 + 手动联调（步骤见计划）验收。
 
 ## 8. 整体验收标准
 
@@ -131,7 +131,7 @@ daemon 恢复后：用户再次改查询即重试，成功则 `daemonDown=false`
 - daemon 未运行有清晰提示，恢复后无需重启 app。
 - 双击结果能在 Finder 中定位该文件。
 - 主线程不被 socket IO 阻塞（查询都在后台执行）。
-- `swift build` 与 `swift test` 在仓库 `ui/` 目录下均通过。
+- `swift build` 与 `swift run MacEverythingChecks` 在仓库 `ui/` 目录下均通过（后者打印 `ALL PASS`、退出码 0）。
 
 ## 9. 风险 / 注意
 
