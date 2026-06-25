@@ -2,6 +2,78 @@
 
 pub fn run() {}
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+
+/// Shared persistence state: a dirty flag plus the latest watcher event id.
+/// Cloned across the watcher callback, the periodic timer thread, and the
+/// shutdown handler. All fields are atomics behind `Arc`, so it is `Send +
+/// Sync` and cheap to clone.
+#[derive(Clone)]
+pub struct SaveState {
+    dirty: Arc<AtomicBool>,
+    last_event_id: Arc<AtomicU64>,
+}
+
+impl SaveState {
+    /// Start clean, resuming from `last_event_id`.
+    pub fn new(last_event_id: watcher::EventId) -> SaveState {
+        SaveState {
+            dirty: Arc::new(AtomicBool::new(false)),
+            last_event_id: Arc::new(AtomicU64::new(last_event_id)),
+        }
+    }
+
+    /// Mark the index as having unsaved changes.
+    pub fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    /// Record the newest watcher event id observed (persisted on next save).
+    pub fn set_event_id(&self, id: watcher::EventId) {
+        self.last_event_id.store(id, Ordering::SeqCst);
+    }
+
+    /// Save iff dirty. Clears the dirty flag only on a successful write.
+    /// Returns whether a write occurred.
+    pub fn save_if_dirty(
+        &self,
+        index: &Arc<RwLock<core::Index>>,
+        snapshot_path: &std::path::Path,
+    ) -> std::io::Result<bool> {
+        if !self.dirty.swap(false, Ordering::SeqCst) {
+            return Ok(false);
+        }
+        match self.write(index, snapshot_path) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                // Re-arm the flag so a failed save is retried next tick.
+                self.dirty.store(true, Ordering::SeqCst);
+                Err(e)
+            }
+        }
+    }
+
+    /// Save unconditionally (used on shutdown). Leaves the dirty flag as-is.
+    pub fn save_now(
+        &self,
+        index: &Arc<RwLock<core::Index>>,
+        snapshot_path: &std::path::Path,
+    ) -> std::io::Result<()> {
+        self.write(index, snapshot_path)
+    }
+
+    fn write(
+        &self,
+        index: &Arc<RwLock<core::Index>>,
+        snapshot_path: &std::path::Path,
+    ) -> std::io::Result<()> {
+        let id = self.last_event_id.load(Ordering::SeqCst);
+        let guard = index.read().expect("index RwLock poisoned");
+        persist::save(&guard, id, snapshot_path)
+    }
+}
+
 use std::collections::HashMap;
 use std::path::Path;
 
