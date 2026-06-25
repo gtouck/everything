@@ -1,0 +1,13 @@
+[package]
+name = "persist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core = { path = "../core" }
+bincode.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

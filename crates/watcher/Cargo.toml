@@ -1,0 +1,14 @@
+[package]
+name = "watcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core = { path = "../core" }
+scanner = { path = "../scanner" }
+fsevent-sys.workspace = true
+core-foundation.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -2,6 +2,12 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/scanner",
+    "crates/ipc",
+    "crates/persist",
+    "crates/watcher",
+    "crates/daemon",
+    "crates/cli",
 ]
 
 [workspace.package]
