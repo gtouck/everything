@@ -140,6 +140,176 @@ pub fn scan_dir(path: &Path) -> io::Result<Vec<RawEntry>> {
     Ok(out)
 }
 
+use std::collections::HashSet;
+use std::sync::mpsc::channel;
+use std::thread;
+
+/// Result of scanning one directory, returned by a worker to the coordinator.
+struct DirResult {
+    parent_idx: u32,
+    dir_path: PathBuf,
+    children: io::Result<Vec<RawEntry>>,
+}
+
+/// `(st_dev, st_ino)` identity used to dedup firmlinked directories.
+fn dir_inode(path: &Path) -> Option<(u64, u64)> {
+    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: stat_buf is zeroed POD; c_path is a valid C string. stat() returns
+    // -1 on error, in which case we return None and skip the inode check.
+    let mut stat_buf: libc::stat = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::stat(c_path.as_ptr(), &mut stat_buf as *mut libc::stat) };
+    if rc != 0 {
+        return None;
+    }
+    Some((stat_buf.st_dev as u64, stat_buf.st_ino as u64))
+}
+
+/// Fetch a directory's mtime seconds via stat(2).
+fn dir_mtime(path: &Path) -> i64 {
+    let c_path = match CString::new(path.as_os_str().as_bytes()) {
+        Ok(c) => c,
+        Err(_) => return 0,
+    };
+    // SAFETY: stat_buf is zeroed POD; c_path is a valid C string.
+    let mut stat_buf: libc::stat = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::stat(c_path.as_ptr(), &mut stat_buf as *mut libc::stat) };
+    if rc != 0 {
+        return 0;
+    }
+    stat_buf.st_mtime as i64
+}
+
+/// Ensure `root` (an absolute path) is represented in the index as a
+/// self-parenting root entry and return its index. The full path is encoded as
+/// the root's "name" (minus the leading `/`), which lets `reconstruct_path`
+/// rebuild the exact absolute path while keeping the index flat (no intermediate
+/// ancestor entries are created).
+///
+/// If the root is already present in `index.dir_idx`, its existing idx is
+/// returned so multiple scan passes can share an index.
+///
+/// Example: `/private/var/folders/xx/T/tmpABCDE` → stored name is
+/// `private/var/folders/xx/T/tmpABCDE`; `reconstruct_path` yields the
+/// original absolute path because `PathBuf::push` with a non-absolute
+/// multi-component string appends each component in turn.
+fn ensure_root_path(root: &Path, index: &mut core::Index) -> u32 {
+    // Reuse if already indexed (e.g. two roots that share a prefix).
+    if let Some(idx) = index.dir_idx(root) {
+        return idx;
+    }
+
+    // Strip the leading `/` to get the path segment used as the entry name.
+    // `strip_prefix("/")` returns the rest; if root IS "/", name is "".
+    let name_path = root.strip_prefix("/").unwrap_or(root);
+    // Convert OsStr -> &str lossily (actual paths are UTF-8 on macOS/APFS).
+    let name = name_path.to_string_lossy();
+
+    let mtime = dir_mtime(root);
+    index.add_entry(None, &name, true, 0, mtime)
+}
+
+/// Parallel recursive walk of `roots`, honoring `excludes`, feeding every
+/// discovered entry into `index` via Index::add_entry. Tracks visited inodes
+/// internally to avoid firmlink double-counting.
+pub fn full_scan(roots: &[PathBuf], excludes: &Excludes, index: &mut core::Index) {
+    // Channels: coordinator -> workers (dir jobs), workers -> coordinator (results).
+    let (job_tx, job_rx) = channel::<(u32, PathBuf)>();
+    // Wrap receiver in Arc<Mutex<>> so multiple workers share it.
+    let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
+    let (res_tx, res_rx) = channel::<DirResult>();
+
+    let worker_count = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let mut handles: Vec<thread::JoinHandle<()>> = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
+        let job_rx = std::sync::Arc::clone(&job_rx);
+        let res_tx = res_tx.clone();
+        handles.push(thread::spawn(move || {
+            loop {
+                // Pull one job under the lock, then release before scanning.
+                let job = {
+                    let guard = job_rx.lock().unwrap();
+                    guard.recv()
+                };
+                let (parent_idx, dir_path) = match job {
+                    Ok(j) => j,
+                    Err(_) => break, // job_tx dropped: shut down
+                };
+                let children = scan_dir(&dir_path);
+                if res_tx
+                    .send(DirResult { parent_idx, dir_path, children })
+                    .is_err()
+                {
+                    break; // coordinator gone
+                }
+            }
+        }));
+    }
+    // Drop the coordinator's copy of res_tx so res_rx sees EOF when all workers exit.
+    drop(res_tx);
+
+    let mut visited: HashSet<(u64, u64)> = HashSet::new();
+    let mut inflight: usize = 0;
+
+    // Seed roots: build the full path hierarchy in the index, mark visited, enqueue.
+    for root in roots {
+        // Mark inode before enqueueing to avoid double-visiting via firmlinks.
+        if let Some(id) = dir_inode(root) {
+            if !visited.insert(id) {
+                continue; // already queued via another root or firmlink
+            }
+        }
+        let root_idx = ensure_root_path(root, index);
+        if job_tx.send((root_idx, root.clone())).is_ok() {
+            inflight += 1;
+        }
+    }
+
+    // Drain: for every dispatched dir we expect exactly one DirResult.
+    while inflight > 0 {
+        let DirResult { parent_idx, dir_path, children } = match res_rx.recv() {
+            Ok(r) => r,
+            Err(_) => break,
+        };
+        inflight -= 1;
+
+        let children = match children {
+            Ok(c) => c,
+            Err(_) => continue, // unreadable dir (e.g. no Full Disk Access): skip
+        };
+
+        for child in children {
+            let child_path = dir_path.join(&child.name);
+            if excludes.is_excluded(&child_path, &child.name) {
+                continue;
+            }
+            let child_idx = index.add_entry(
+                Some(parent_idx),
+                &child.name,
+                child.is_dir,
+                child.size,
+                child.mtime,
+            );
+            if child.is_dir {
+                // Dedup firmlinks: check inode before descending.
+                if let Some(id) = dir_inode(&child_path) {
+                    if !visited.insert(id) {
+                        continue; // firmlink dup: indexed but not descended
+                    }
+                }
+                if job_tx.send((child_idx, child_path)).is_ok() {
+                    inflight += 1;
+                }
+            }
+        }
+    }
+
+    // No more jobs: dropping job_tx lets every worker's recv() return Err.
+    drop(job_tx);
+    for h in handles {
+        let _ = h.join();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
