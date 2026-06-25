@@ -136,7 +136,7 @@ daemon 恢复后：用户再次改查询即重试，成功则 `daemonDown=false`
 ## 9. 风险 / 注意
 
 - **协议漂移**：JSON 字段名 / `mode` 取值 / 字节序必须与 Rust `ipc` 严格一致；用 WireTypes 测试守住。若日后 Rust 侧扩展 `Response`（如带 size/mtime），Swift 的 `SearchResponse` 需同步加可选字段。
-- **SwiftUI 可执行 target 的窗口激活**：从裸 SPM 可执行文件（非 `.app` bundle）`swift run` 启动 SwiftUI app，个别 macOS 版本上窗口可能不自动抢焦点。本期可接受（手动点一下即可）；正式分发再做 `.app` bundling（非目标）。
+- **SwiftUI 可执行 target 的窗口激活**：从裸 SPM 可执行文件（非 `.app` bundle）`swift run` 启动时，进程默认不是常规前台 GUI app，窗口拿不到 key 状态 → **TextField 无法获得键盘焦点、打不了字**。解决：用 `NSApplicationDelegateAdaptor` 在 `applicationDidFinishLaunching` 里 `NSApp.setActivationPolicy(.regular)` + `NSApp.activate(ignoringOtherApps:)`，并给搜索框加 `@FocusState` 自动聚焦。正式分发再做 `.app` bundling（非目标）。
 - **大结果集**：本期 `List` 直接渲染至多 `limit`(1000) 行，够用；更大量级再换 `Table` + 懒加载。
 - **每次查询新连接**：本地 socket 开销极小；若以后要「持续连接 + 取消在途查询」，需扩展协议加请求 ID / 取消帧。
 

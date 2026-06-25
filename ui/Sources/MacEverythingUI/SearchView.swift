@@ -4,6 +4,7 @@ import MacEverythingKit
 
 struct SearchView: View {
     @State private var model = SearchModel()
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -12,6 +13,7 @@ struct SearchView: View {
                 TextField("搜索文件名…", text: $model.query)
                     .textFieldStyle(.plain)
                     .font(.title3)
+                    .focused($searchFocused)
                 Toggle("Glob", isOn: $model.isGlob).toggleStyle(.button)
                 Toggle("Aa", isOn: $model.caseSensitive).toggleStyle(.button)
                     .help("大小写敏感")
@@ -37,6 +39,7 @@ struct SearchView: View {
             }
         }
         .frame(minWidth: 640, minHeight: 420)
+        .onAppear { searchFocused = true }
     }
 
     private func revealInFinder(_ path: String) {

@@ -1086,7 +1086,7 @@ git commit -m "docs(ui): document GUI client build/run and link from root README
 ## 风险 / 注意
 
 - **协议漂移**：JSON 字段名 / `mode` 取值 / 字节序必须与 Rust `ipc` 严格一致；WireChecks 是第一道防线。
-- **SwiftUI 可执行 target 窗口激活**：从裸 SPM 可执行文件 `swift run` 启动，个别 macOS 版本窗口可能不自动抢焦点，手动点一下即可；正式分发再做 `.app` bundling（非目标）。
+- **SwiftUI 可执行 target 窗口激活**：从裸 SPM 可执行文件 `swift run` 启动时，进程不是常规前台 app，窗口拿不到 key → TextField 打不了字。修法：`AppDelegate.applicationDidFinishLaunching` 里 `NSApp.setActivationPolicy(.regular)` + `NSApp.activate(ignoringOtherApps:)`，搜索框加 `@FocusState` 自动聚焦。正式分发再做 `.app` bundling（非目标）。
 - **FakeDaemon 临时 socket 路径**：用 `/tmp/me-test-<uuid>.sock`，远低于 `sun_path` 104 上限；自检结束 `stop()` 清理。
 
 ## 后续迭代方向（不在本计划内）
