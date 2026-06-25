@@ -263,6 +263,41 @@ impl Index {
         }
         out
     }
+
+    /// Export the directory map as an owned Vec of (reconstructed-path, idx)
+    /// pairs. Order is unspecified; persist::save sorts it for byte stability.
+    pub fn dir_map_pairs(&self) -> Vec<(std::path::PathBuf, u32)> {
+        self.dir_map
+            .iter()
+            .map(|(p, i)| (p.clone(), *i))
+            .collect()
+    }
+
+    /// Reconstruct an Index from its three serializable parts. The dir_map
+    /// HashMap is rebuilt from `dir_map`. No validation beyond inserting the
+    /// pairs; the caller (persist::load) is responsible for having read a
+    /// well-formed snapshot.
+    pub fn from_snapshot_parts(
+        entries: Vec<Entry>,
+        name_arena: Vec<u8>,
+        dir_map: Vec<(std::path::PathBuf, u32)>,
+    ) -> Index {
+        let mut map = std::collections::HashMap::with_capacity(dir_map.len());
+        for (path, idx) in dir_map {
+            map.insert(path, idx);
+        }
+        // A snapshot carries no tombstone data (removed entries are dropped
+        // before saving), so a reloaded index starts with an all-false
+        // tombstone vector length-matched to `entries`. Compute the length
+        // before `entries` is moved into the struct.
+        let len = entries.len();
+        Index {
+            entries,
+            name_arena,
+            dir_map: map,
+            tombstoned: vec![false; len],
+        }
+    }
 }
 
 impl Default for Index {
@@ -747,5 +782,32 @@ mod tests {
             idx.search("README", Mode::Substr, false, 100),
             vec![PathBuf::from("/README.md")]
         );
+    }
+
+    #[test]
+    fn snapshot_parts_round_trip_through_index() {
+        // Build a tiny index: one root dir "a", one file "b" under it.
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "a", true, 0, 100);
+        idx.add_entry(Some(root), "b", false, 7, 200);
+
+        // Export the three serializable parts.
+        let entries = idx.entries.clone();
+        let name_arena = idx.name_arena.clone();
+        let pairs = idx.dir_map_pairs();
+
+        // The only directory is "a", so dir_map_pairs must contain exactly one
+        // entry mapping the reconstructed path of "a" to its index.
+        assert_eq!(pairs.len(), 1, "exactly one directory should be in dir_map");
+        assert_eq!(pairs[0].1, root);
+
+        // Reconstruct and assert behavioral equivalence: same search results and
+        // same dir resolution.
+        let rebuilt = Index::from_snapshot_parts(entries, name_arena, pairs.clone());
+        assert_eq!(
+            rebuilt.search("b", Mode::Substr, false, 10),
+            idx.search("b", Mode::Substr, false, 10),
+        );
+        assert_eq!(rebuilt.dir_idx(&pairs[0].0), Some(root));
     }
 }
