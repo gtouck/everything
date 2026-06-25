@@ -5,11 +5,6 @@
 //! debugging-friendly localhost transport; persistence (the `persist` crate)
 //! uses bincode where compactness/layout-stability matter instead.
 
-use std::io::{self, Read, Write};
-
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-
 /// Re-export so cli/daemon depend on a single `Mode` definition.
 pub use core::Mode;
 
