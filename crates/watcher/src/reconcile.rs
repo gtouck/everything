@@ -1,5 +1,7 @@
 //! Directory reconciliation: re-scan a changed dir, diff against the index.
 
+use std::collections::HashMap;
+
 /// What a single-directory reconcile changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Diff {
@@ -26,10 +28,41 @@ pub(crate) fn child_name(index: &core::Index, child_idx: u32) -> String {
         .unwrap_or_default()
 }
 
+/// Reconcile `index`'s view of `dir_idx`'s children against `fresh`.
+/// Pure (no IO): the daemon's on_change does the scan, calls this with
+/// the scanned RawEntry set. Returns the applied Diff.
+#[allow(dead_code)]
+pub(crate) fn reconcile_children(
+    index: &mut core::Index,
+    dir_idx: u32,
+    fresh: &[scanner::RawEntry],
+) -> Diff {
+    let mut diff = Diff::default();
+
+    // Map existing child name -> its entry idx.
+    let mut old_by_name: HashMap<String, u32> = HashMap::new();
+    for child in index.children(dir_idx) {
+        old_by_name.insert(child_name(index, child), child);
+    }
+
+    for fe in fresh {
+        if !old_by_name.contains_key(&fe.name) {
+            index.add_entry(Some(dir_idx), &fe.name, fe.is_dir, fe.size, fe.mtime);
+            diff.added.push(fe.name.clone());
+        }
+    }
+
+    diff
+}
+
 #[cfg(test)]
 mod tests {
     use core::Index;
-    use super::child_name;
+    use super::{child_name, reconcile_children};
+
+    fn raw(name: &str, is_dir: bool, size: u64, mtime: i64) -> scanner::RawEntry {
+        scanner::RawEntry { name: name.to_string(), is_dir, size, mtime }
+    }
 
     #[test]
     fn child_name_returns_file_name_segment() {
@@ -39,5 +72,26 @@ mod tests {
         let _root_path = index.reconstruct_path(root); // sanity: "/a"
         let child = index.add_entry(Some(root), "b.txt", false, 10, 100);
         assert_eq!(child_name(&index, child), "b.txt");
+    }
+
+    #[test]
+    fn reconcile_children_adds_new_names() {
+        let mut index = core::Index::new();
+        let dir = index.add_entry(None, "/d", true, 0, 0);
+        index.add_entry(Some(dir), "old.txt", false, 1, 1);
+
+        // fresh dir has the old file plus a brand new one.
+        let fresh = vec![raw("old.txt", false, 1, 1), raw("new.txt", false, 2, 2)];
+        let diff = reconcile_children(&mut index, dir, &fresh);
+
+        assert_eq!(diff.added, vec!["new.txt".to_string()]);
+        assert!(diff.removed.is_empty());
+        assert!(diff.updated.is_empty());
+
+        // new.txt is now a child of dir.
+        let names: Vec<String> =
+            index.children(dir).into_iter().map(|c| child_name(&index, c)).collect();
+        assert!(names.contains(&"new.txt".to_string()));
+        assert!(names.contains(&"old.txt".to_string()));
     }
 }
