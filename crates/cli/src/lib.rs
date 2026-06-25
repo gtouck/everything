@@ -55,6 +55,17 @@ pub fn args_from_raw(raw: RawCli) -> Args {
     }
 }
 
+/// Build the wire request from parsed args. `Mode` is `Copy`; the query is
+/// cloned because `ipc::Request` owns its `String`.
+pub fn request_from_args(args: &Args) -> ipc::Request {
+    ipc::Request {
+        query: args.query.clone(),
+        mode: args.mode,
+        case_sensitive: args.case_sensitive,
+        limit: args.limit,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +181,39 @@ mod arg_mapping_tests {
         assert!(args.case_sensitive);
         assert_eq!(args.limit, 5);
         assert_eq!(args.mode, Mode::Substr);
+    }
+}
+
+#[cfg(test)]
+mod request_mapping_tests {
+    use super::*;
+    use ipc::Mode;
+
+    #[test]
+    fn request_from_args_copies_all_fields() {
+        let args = Args {
+            query: "report".to_string(),
+            mode: Mode::Glob,
+            case_sensitive: true,
+            limit: 42,
+        };
+        let req = request_from_args(&args);
+        assert_eq!(req.query, "report");
+        assert_eq!(req.mode, Mode::Glob);
+        assert!(req.case_sensitive);
+        assert_eq!(req.limit, 42);
+    }
+
+    #[test]
+    fn request_from_args_borrows_does_not_consume() {
+        // Compiles only if request_from_args takes &Args; args is still usable.
+        let args = Args {
+            query: "x".to_string(),
+            mode: Mode::Substr,
+            case_sensitive: false,
+            limit: 1000,
+        };
+        let _req = request_from_args(&args);
+        assert_eq!(args.query, "x"); // args not moved
     }
 }
