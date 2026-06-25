@@ -128,6 +128,20 @@ impl Index {
         }
         new_idx
     }
+
+    /// Rebuild the absolute path of `idx` by walking the parent_idx chain to a
+    /// root and joining segments. Panics only on an out-of-range/tombstoned idx.
+    pub fn reconstruct_path(&self, idx: u32) -> PathBuf {
+        assert!(
+            (idx as usize) < self.entries.len(),
+            "reconstruct_path: idx {idx} out of range"
+        );
+        assert!(
+            !self.tombstoned[idx as usize],
+            "reconstruct_path: idx {idx} is tombstoned"
+        );
+        self.path_of(idx)
+    }
 }
 
 impl Default for Index {
@@ -248,5 +262,41 @@ mod tests {
         let idx = Index::default();
         assert!(idx.entries.is_empty());
         assert!(idx.name_arena.is_empty());
+    }
+
+    #[test]
+    fn reconstruct_path_nested_dirs() {
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "", true, 0, 0);          // /
+        let usr = idx.add_entry(Some(root), "usr", true, 0, 0);  // /usr
+        let local = idx.add_entry(Some(usr), "local", true, 0, 0); // /usr/local
+        let bin = idx.add_entry(Some(local), "bin", true, 0, 0);   // /usr/local/bin
+        let file = idx.add_entry(Some(bin), "tool", false, 0, 0);  // /usr/local/bin/tool
+        assert_eq!(idx.reconstruct_path(file), PathBuf::from("/usr/local/bin/tool"));
+        assert_eq!(idx.reconstruct_path(bin), PathBuf::from("/usr/local/bin"));
+    }
+
+    #[test]
+    fn reconstruct_path_empty_root_is_slash() {
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "", true, 0, 0);
+        assert_eq!(idx.reconstruct_path(root), PathBuf::from("/"));
+    }
+
+    #[test]
+    fn reconstruct_path_named_root() {
+        // A root whose name is non-empty (e.g. a mounted volume root) -> "/Volumes".
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "Volumes", true, 0, 0);
+        let child = idx.add_entry(Some(root), "Disk", true, 0, 0);
+        assert_eq!(idx.reconstruct_path(root), PathBuf::from("/Volumes"));
+        assert_eq!(idx.reconstruct_path(child), PathBuf::from("/Volumes/Disk"));
+    }
+
+    #[test]
+    #[should_panic]
+    fn reconstruct_path_panics_on_out_of_range() {
+        let idx = Index::new();
+        let _ = idx.reconstruct_path(0); // no entries
     }
 }
