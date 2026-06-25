@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
 /// Search semantics. Owned by `core`; re-exported by `ipc`.
@@ -127,6 +127,47 @@ impl Index {
             self.dir_map.insert(path, new_idx);
         }
         new_idx
+    }
+
+    /// Direct children of `dir_idx` (entry indices), for diffing a re-scan
+    /// against the current index. Order is unspecified. Excludes tombstoned
+    /// entries and never returns a root as its own child.
+    pub fn children(&self, dir_idx: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            let i = i as u32;
+            if i == dir_idx {
+                continue; // skip self (roots self-parent)
+            }
+            if e.parent_idx == dir_idx && !self.tombstoned[i as usize] {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// Resolve a directory path to its entry index via dir_map. Returns None
+    /// if the path is unknown or refers to a file (only dirs are tracked).
+    pub fn dir_idx(&self, path: &Path) -> Option<u32> {
+        // Stored keys hold NFC-normalized segments; normalize the query the same
+        // way so an NFD path still hits.
+        let mut key = PathBuf::from("/");
+        for comp in path.components() {
+            use std::path::Component;
+            match comp {
+                Component::RootDir | Component::Prefix(_) => {}
+                Component::Normal(os) => {
+                    let s = os.to_string_lossy();
+                    let nfc: String = s.nfc().collect();
+                    key.push(nfc);
+                }
+                Component::CurDir | Component::ParentDir => {
+                    // "." / ".." are not meaningful keys; bail out.
+                    return None;
+                }
+            }
+        }
+        self.dir_map.get(&key).copied()
     }
 
     /// Rebuild the absolute path of `idx` by walking the parent_idx chain to a
@@ -298,5 +339,47 @@ mod tests {
     fn reconstruct_path_panics_on_out_of_range() {
         let idx = Index::new();
         let _ = idx.reconstruct_path(0); // no entries
+    }
+
+    #[test]
+    fn children_returns_direct_children_only() {
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "", true, 0, 0);
+        let a = idx.add_entry(Some(root), "a", true, 0, 0);
+        let b = idx.add_entry(Some(root), "b", false, 0, 0);
+        let a_child = idx.add_entry(Some(a), "deep", false, 0, 0);
+
+        let mut kids = idx.children(root);
+        kids.sort_unstable();
+        assert_eq!(kids, vec![a, b]); // not a_child (grandchild), not root itself
+
+        assert_eq!(idx.children(a), vec![a_child]);
+        assert!(idx.children(b).is_empty()); // file has no children
+    }
+
+    #[test]
+    fn dir_idx_resolves_directories_not_files() {
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "", true, 0, 0);
+        let usr = idx.add_entry(Some(root), "usr", true, 0, 0);
+        let _file = idx.add_entry(Some(usr), "readme.txt", false, 0, 0);
+
+        assert_eq!(idx.dir_idx(Path::new("/")), Some(root));
+        assert_eq!(idx.dir_idx(Path::new("/usr")), Some(usr));
+        // a file path is not tracked in dir_map
+        assert_eq!(idx.dir_idx(Path::new("/usr/readme.txt")), None);
+        // unknown dir
+        assert_eq!(idx.dir_idx(Path::new("/nope")), None);
+    }
+
+    #[test]
+    fn dir_idx_matches_nfd_query_against_nfc_keys() {
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "", true, 0, 0);
+        // Stored as NFC "café"
+        let cafe = idx.add_entry(Some(root), "cafe\u{0301}", true, 0, 0);
+        // Query supplied in NFC and in NFD must both resolve.
+        assert_eq!(idx.dir_idx(Path::new("/caf\u{00e9}")), Some(cafe)); // NFC
+        assert_eq!(idx.dir_idx(Path::new("/cafe\u{0301}")), Some(cafe)); // NFD
     }
 }
