@@ -5,6 +5,9 @@
 //! debugging-friendly localhost transport; persistence (the `persist` crate)
 //! uses bincode where compactness/layout-stability matter instead.
 
+use std::io::{self, Read, Write};
+
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Re-export so cli/daemon depend on a single `Mode` definition.
@@ -27,9 +30,117 @@ pub struct Response {
     pub done:  bool,
 }
 
+/// Length-prefixed framing: write a u32 big-endian body-byte length, then the
+/// JSON body. Generic over any `Serialize` type. Serialization errors are
+/// mapped to `io::Error` with `ErrorKind::InvalidData`. A body larger than
+/// `u32::MAX` bytes is rejected as `InvalidData` (the prefix could not encode
+/// it); in practice a single batch never approaches 4 GiB.
+pub fn write_msg<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
+    let body = serde_json::to_vec(msg)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let len = u32::try_from(body.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "message body exceeds u32::MAX bytes",
+        )
+    })?;
+    w.write_all(&len.to_be_bytes())?;
+    w.write_all(&body)?;
+    Ok(())
+}
+
+/// Read one length-prefixed JSON frame written by `write_msg`. Reads the
+/// 4-byte big-endian length, then reads exactly that many bytes (handling
+/// short reads via `read_exact`), then deserializes. Generic over any
+/// `DeserializeOwned` type. Deserialization errors are mapped to `io::Error`
+/// with `ErrorKind::InvalidData`. An EOF before the full frame is read
+/// surfaces as `read_exact`'s `ErrorKind::UnexpectedEof`.
+pub fn read_msg<R: Read, T: DeserializeOwned>(r: &mut R) -> io::Result<T> {
+    let mut len_buf = [0u8; 4];
+    r.read_exact(&mut len_buf)?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body)?;
+    serde_json::from_slice(&body)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_then_read_single_request_round_trips() {
+        use std::io::Cursor;
+
+        let req = Request {
+            query: "hello".to_string(),
+            mode: Mode::Substr,
+            case_sensitive: false,
+            limit: 1000,
+        };
+
+        let mut buf: Vec<u8> = Vec::new();
+        write_msg(&mut buf, &req).expect("write_msg should succeed");
+
+        // The buffer must begin with a 4-byte big-endian length whose value
+        // equals the remaining byte count (the JSON body length).
+        assert!(buf.len() > 4, "frame must carry a 4-byte prefix plus a body");
+        let prefix = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        assert_eq!(prefix as usize, buf.len() - 4);
+
+        let mut cursor = Cursor::new(buf);
+        let got: Request = read_msg(&mut cursor).expect("read_msg should succeed");
+        assert_eq!(got.query, req.query);
+        assert_eq!(got.mode, req.mode);
+        assert_eq!(got.case_sensitive, req.case_sensitive);
+        assert_eq!(got.limit, req.limit);
+    }
+
+    #[test]
+    fn multi_batch_response_stream_round_trips() {
+        use std::io::Cursor;
+
+        let batches = vec![
+            Response {
+                paths: vec!["/a".to_string(), "/b".to_string()],
+                done: false,
+            },
+            Response {
+                paths: vec!["/c".to_string()],
+                done: false,
+            },
+            // Final batch may carry zero paths but must set done = true.
+            Response {
+                paths: vec![],
+                done: true,
+            },
+        ];
+
+        let mut buf: Vec<u8> = Vec::new();
+        for b in &batches {
+            write_msg(&mut buf, b).expect("write_msg batch");
+        }
+
+        let mut cursor = Cursor::new(buf);
+        let mut got: Vec<Response> = Vec::new();
+        loop {
+            let r: Response = read_msg(&mut cursor).expect("read_msg batch");
+            let is_done = r.done;
+            got.push(r);
+            if is_done {
+                break;
+            }
+        }
+
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].paths, vec!["/a".to_string(), "/b".to_string()]);
+        assert_eq!(got[0].done, false);
+        assert_eq!(got[1].paths, vec!["/c".to_string()]);
+        assert_eq!(got[1].done, false);
+        assert_eq!(got[2].paths, Vec::<String>::new());
+        assert_eq!(got[2].done, true);
+    }
 
     #[test]
     fn mode_reexport_is_core_mode() {
