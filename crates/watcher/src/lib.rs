@@ -2,6 +2,7 @@
 //! reconciliation/diff used by the daemon's `on_change`.
 
 mod ffi;
+mod marshal;
 mod reconcile;
 pub use reconcile::{reconcile, Diff};
 
