@@ -1,5 +1,7 @@
 //! Full-disk scanner: getattrlistbulk FFI + parallel BFS walk feeding core::Index.
 
+mod ffi;
+
 use std::path::PathBuf;
 
 /// One directory child as returned by a single getattrlistbulk pass.
