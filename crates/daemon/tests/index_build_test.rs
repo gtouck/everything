@@ -71,3 +71,44 @@ fn build_index_falls_back_on_corrupt_snapshot() {
         "full scan should have indexed delta.txt, got {hits:?}"
     );
 }
+
+#[test]
+fn reconcile_dir_adds_new_and_removes_deleted_children() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("watched");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("keep.txt"), b"k").unwrap();
+    fs::write(dir.join("gone.txt"), b"g").unwrap();
+
+    let mut idx = core::Index::new();
+    scanner::full_scan(
+        &[dir.clone()],
+        &scanner::Excludes::default(),
+        &mut idx,
+    );
+    // Sanity: both files indexed.
+    assert_eq!(idx.search("keep", Mode::Substr, false, 10).len(), 1);
+    assert_eq!(idx.search("gone", Mode::Substr, false, 10).len(), 1);
+
+    // Mutate the directory on disk: delete one, add another.
+    fs::remove_file(dir.join("gone.txt")).unwrap();
+    fs::write(dir.join("fresh.txt"), b"f").unwrap();
+
+    daemon::run::reconcile_dir(&mut idx, &dir);
+
+    assert_eq!(
+        idx.search("keep", Mode::Substr, false, 10).len(),
+        1,
+        "kept file stays"
+    );
+    assert_eq!(
+        idx.search("gone", Mode::Substr, false, 10).len(),
+        0,
+        "deleted file is removed"
+    );
+    assert_eq!(
+        idx.search("fresh", Mode::Substr, false, 10).len(),
+        1,
+        "new file is added"
+    );
+}
