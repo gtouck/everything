@@ -3,7 +3,7 @@
 
 mod ffi;
 mod reconcile;
-pub use reconcile::Diff;
+pub use reconcile::{reconcile, Diff};
 
 /// FSEventStreamEventId — the replayable FSEvents sequence number.
 pub type EventId = u64;

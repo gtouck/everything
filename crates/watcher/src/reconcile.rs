@@ -1,6 +1,7 @@
 //! Directory reconciliation: re-scan a changed dir, diff against the index.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 /// What a single-directory reconcile changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,7 +21,6 @@ impl Diff {
 ///
 /// The root for a child is its parent dir, so `reconstruct_path` of the
 /// child ends in the child's own name; we take the final component.
-#[allow(dead_code)]
 pub(crate) fn child_name(index: &core::Index, child_idx: u32) -> String {
     let path = index.reconstruct_path(child_idx);
     path.file_name()
@@ -31,7 +31,6 @@ pub(crate) fn child_name(index: &core::Index, child_idx: u32) -> String {
 /// Reconcile `index`'s view of `dir_idx`'s children against `fresh`.
 /// Pure (no IO): the daemon's on_change does the scan, calls this with
 /// the scanned RawEntry set. Returns the applied Diff.
-#[allow(dead_code)]
 pub(crate) fn reconcile_children(
     index: &mut core::Index,
     dir_idx: u32,
@@ -87,6 +86,26 @@ pub(crate) fn reconcile_children(
     }
 
     diff
+}
+
+/// Reconcile a single changed directory against the index by re-scanning it
+/// with `scanner::scan_dir` and applying the child diff.
+///
+/// Returns an empty Diff (no panic, no error) when:
+///   - the path is not a tracked directory (dir_idx == None), or
+///   - the re-scan fails (e.g. the dir was deleted between event and scan).
+/// The daemon ignores these and moves on; a deletion is caught when the
+/// PARENT dir's event reconciles the now-missing child.
+pub fn reconcile(index: &mut core::Index, path: &Path) -> Diff {
+    let dir_idx = match index.dir_idx(path) {
+        Some(i) => i,
+        None => return Diff::default(),
+    };
+    let fresh = match scanner::scan_dir(path) {
+        Ok(v) => v,
+        Err(_) => return Diff::default(),
+    };
+    reconcile_children(index, dir_idx, &fresh)
 }
 
 #[cfg(test)]
