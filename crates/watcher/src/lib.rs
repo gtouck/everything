@@ -2,6 +2,8 @@
 //! reconciliation/diff used by the daemon's `on_change`.
 
 mod ffi;
+mod reconcile;
+pub use reconcile::Diff;
 
 /// FSEventStreamEventId — the replayable FSEvents sequence number.
 pub type EventId = u64;
