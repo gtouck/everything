@@ -446,6 +446,7 @@ public final class DaemonClient: FileQuerying, Sendable {
 
 ```swift
 import Foundation
+import MacEverythingKit
 
 /// 进程内假 daemon：bind 一个临时 Unix socket，accept 一条连接，读掉请求帧，
 /// 按 batches 回多批响应（末批 done=true）。
