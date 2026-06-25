@@ -144,4 +144,31 @@ mod arg_mapping_tests {
         assert!(!args.case_sensitive);
         assert_eq!(args.limit, 1000);
     }
+
+    #[test]
+    fn glob_flag_selects_glob_mode() {
+        let raw = RawCli {
+            query: "*.rs".to_string(),
+            glob: true,
+            case_sensitive: false,
+            limit: 1000,
+        };
+        let args = args_from_raw(raw);
+        assert_eq!(args.mode, Mode::Glob);
+        assert_eq!(args.query, "*.rs");
+    }
+
+    #[test]
+    fn case_sensitive_and_custom_limit_pass_through() {
+        let raw = RawCli {
+            query: "Cargo".to_string(),
+            glob: false,
+            case_sensitive: true,
+            limit: 5,
+        };
+        let args = args_from_raw(raw);
+        assert!(args.case_sensitive);
+        assert_eq!(args.limit, 5);
+        assert_eq!(args.mode, Mode::Substr);
+    }
 }
