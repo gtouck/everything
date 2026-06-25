@@ -93,9 +93,88 @@ pub fn save(index: &core::Index, last_event_id: u64, path: &Path) -> io::Result<
     Ok(())
 }
 
+/// Load a snapshot. Returns:
+///   Ok(Some((index, last_event_id))) on success,
+///   Ok(None) if the file is absent,
+///   Err(_) on IO or decode failure (corrupt snapshot).
+/// The daemon treats both None and Err as "fall back to full scan".
+pub fn load(path: &Path) -> io::Result<Option<(core::Index, u64)>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+
+    let snapshot: Snapshot = bincode::deserialize(&bytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+
+    let index = core::Index::from_snapshot_parts(
+        snapshot.entries,
+        snapshot.name_arena,
+        snapshot.dir_map,
+    );
+    Ok(Some((index, snapshot.last_event_id)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_returns_saved_snapshot() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let path = tmp.path().join("snapshot.bin");
+
+        let mut idx = core::Index::new();
+        let root = idx.add_entry(None, "a", true, 0, 100);
+        idx.add_entry(Some(root), "b", false, 7, 200);
+        let saved_entry_count = idx.entries.len();
+
+        save(&idx, 123_456_789, &path).expect("save");
+
+        let loaded = load(&path).expect("load must not error");
+        let (loaded_idx, last_event_id) =
+            loaded.expect("load must return Some for an existing snapshot");
+
+        assert_eq!(last_event_id, 123_456_789, "last_event_id must round-trip");
+        assert_eq!(
+            loaded_idx.entries.len(),
+            saved_entry_count,
+            "entry count must round-trip"
+        );
+        assert_eq!(
+            loaded_idx.name_arena, idx.name_arena,
+            "name_arena bytes must round-trip"
+        );
+    }
+
+    #[test]
+    fn load_preserves_dir_map_resolution() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let path = tmp.path().join("snapshot.bin");
+
+        let mut idx = core::Index::new();
+        let root = idx.add_entry(None, "a", true, 0, 100);
+        let sub = idx.add_entry(Some(root), "sub", true, 0, 150);
+        idx.add_entry(Some(sub), "leaf", false, 1, 200);
+
+        // Capture the reconstructed dir paths before save.
+        let pairs = idx.dir_map_pairs(); // (path, idx) for "a" and "a/sub"
+        save(&idx, 0, &path).expect("save");
+
+        let (loaded_idx, _) = load(&path).expect("load").expect("some");
+
+        // Every directory path must still resolve to the same index.
+        for (dir_path, dir_idx) in &pairs {
+            assert_eq!(
+                loaded_idx.dir_idx(dir_path),
+                Some(*dir_idx),
+                "dir {:?} must resolve to {} after load",
+                dir_path,
+                dir_idx
+            );
+        }
+    }
 
     #[test]
     fn default_snapshot_path_ends_with_expected_suffix() {
