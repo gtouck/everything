@@ -1,5 +1,8 @@
 use std::io::{Read, Write};
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 use std::sync::{Arc, RwLock};
+use std::thread;
 
 use ipc::{Request, Response};
 
@@ -42,6 +45,43 @@ pub fn serve_request<S: Read + Write>(
             done: is_last,
         };
         ipc::write_msg(stream, &resp)?;
+    }
+    Ok(())
+}
+
+/// Bind a `UnixListener` at `socket_path`, removing any stale socket file
+/// left by a previous run first (a leftover file makes `bind` fail with
+/// EADDRINUSE). A `NotFound` from the unlink is expected and ignored.
+pub fn bind_listener(socket_path: &Path) -> std::io::Result<UnixListener> {
+    match std::fs::remove_file(socket_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    UnixListener::bind(socket_path)
+}
+
+/// Accept connections forever. Each connection is handled on its own thread so
+/// a slow client cannot stall others; per-connection errors are logged to
+/// stderr and swallowed so one bad client never brings the daemon down.
+pub fn accept_loop(
+    listener: UnixListener,
+    index: Arc<RwLock<core::Index>>,
+) -> std::io::Result<()> {
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(mut stream) => {
+                let index = index.clone();
+                thread::spawn(move || {
+                    if let Err(e) = serve_request(&mut stream, &index) {
+                        eprintln!("daemon: connection error: {e}");
+                    }
+                });
+            }
+            Err(e) => {
+                eprintln!("daemon: accept error: {e}");
+            }
+        }
     }
     Ok(())
 }

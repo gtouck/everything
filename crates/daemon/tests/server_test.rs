@@ -1,5 +1,7 @@
 use std::io::Cursor;
+use std::os::unix::net::UnixStream;
 use std::sync::{Arc, RwLock};
+use std::thread;
 
 use ipc::{Mode, Request, Response};
 
@@ -136,4 +138,56 @@ fn serve_request_emits_single_done_batch_for_no_matches() {
     assert!(resp.done);
     // No further frames.
     assert_eq!(out.position() as usize, out.get_ref().len());
+}
+
+#[test]
+fn accept_loop_serves_a_client_over_a_real_socket() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("test.sock");
+    let index = build_test_index();
+
+    let listener = daemon::server::bind_listener(&sock).unwrap();
+    let idx_for_loop = index.clone();
+    let handle = thread::spawn(move || {
+        // accept_loop runs forever; we only need it alive for one client.
+        let _ = daemon::server::accept_loop(listener, idx_for_loop);
+    });
+
+    // Client side: connect, send one Request, read batches until done.
+    let mut client = UnixStream::connect(&sock).unwrap();
+    let req = Request {
+        query: "needle".to_string(),
+        mode: Mode::Substr,
+        case_sensitive: false,
+        limit: 1000,
+    };
+    ipc::write_msg(&mut client, &req).unwrap();
+
+    let mut all = Vec::new();
+    loop {
+        let resp: Response = ipc::read_msg(&mut client).unwrap();
+        all.extend(resp.paths);
+        if resp.done {
+            break;
+        }
+    }
+    assert!(
+        all.iter().any(|p| p.ends_with("needle.txt")),
+        "expected needle.txt over the socket, got {all:?}"
+    );
+    // The accept loop thread is detached/looping; the tempdir drop and process
+    // exit clean it up. We do not join `handle`.
+    drop(handle);
+}
+
+#[test]
+fn bind_listener_unlinks_stale_socket_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("stale.sock");
+    // Create a stale file at the socket path (simulating a previous run).
+    std::fs::write(&sock, b"not a socket").unwrap();
+    // bind must succeed by unlinking the stale file first.
+    let listener = daemon::server::bind_listener(&sock).unwrap();
+    assert!(sock.exists(), "a fresh socket file must exist after bind");
+    drop(listener);
 }
