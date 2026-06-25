@@ -1,9 +1,12 @@
-// filled in Task daemon-9 (orchestration entry point)
-
-pub fn run() {}
-
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::thread;
+use std::time::Duration;
+
+use crate::config::Config;
+use crate::{index_build, server, SAVE_INTERVAL};
 
 /// Shared persistence state: a dirty flag plus the latest watcher event id.
 /// Cloned across the watcher callback, the periodic timer thread, and the
@@ -73,9 +76,6 @@ impl SaveState {
         persist::save(&guard, id, snapshot_path)
     }
 }
-
-use std::collections::HashMap;
-use std::path::Path;
 
 /// Reconcile one changed directory against the index (watcher contract).
 ///
@@ -150,4 +150,101 @@ pub fn reconcile_dir(index: &mut core::Index, path: &Path) {
             index.remove_subtree(*child_idx);
         }
     }
+}
+
+/// Install a SIGTERM/SIGINT handler that flips `FLAG` to true. Signal-safe:
+/// the handler does nothing but a relaxed atomic store.
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_signal(_sig: libc::c_int) {
+    // Async-signal-safe: only an atomic store, no allocation or locking.
+    SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+/// SAFETY: `sigaction` with an async-signal-safe handler that only performs an
+/// atomic store is sound. We install it once at startup before spawning the
+/// worker threads. `libc::sigaction` is zero-initialized via `mem::zeroed`,
+/// which is valid for the C `struct sigaction` POD layout on macOS.
+unsafe fn install_shutdown_handler() {
+    let mut action: libc::sigaction = std::mem::zeroed();
+    action.sa_sigaction = handle_signal as *const () as usize;
+    libc::sigemptyset(&mut action.sa_mask);
+    action.sa_flags = 0;
+    libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+    libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+}
+
+/// Orchestration entry point. Never returns under normal operation.
+pub fn run(config: Config) -> ! {
+    // 0. Full Disk Access check (spec §5): warn the user BEFORE the scan if
+    //    FDA is missing, so they are not silently handed a partial index.
+    let _fda_ok = crate::fda::warn_if_no_full_disk_access();
+
+    // 1. Build the index (snapshot or full scan) and its resume event id.
+    let (index, last_event_id) = index_build::build_index(&config);
+    let index = Arc::new(RwLock::new(index));
+
+    // Shared persistence state, seeded with the resume point.
+    let save_state = SaveState::new(last_event_id);
+
+    // 2. Install the shutdown signal handler.
+    // SAFETY: see install_shutdown_handler's contract.
+    unsafe { install_shutdown_handler() };
+
+    // 3. Start the watcher. Its callback locks the index for write, reconciles
+    //    each changed dir, advances the event id, and marks the state dirty.
+    let since: Option<watcher::EventId> = if last_event_id == 0 {
+        None
+    } else {
+        Some(last_event_id)
+    };
+    let watch_index = index.clone();
+    let watch_state = save_state.clone();
+    let _watcher = watcher::start(&config.roots, since, move |paths, event_id| {
+        {
+            let mut guard = watch_index.write().expect("index RwLock poisoned");
+            for path in paths {
+                reconcile_dir(&mut guard, path);
+            }
+        }
+        watch_state.set_event_id(event_id);
+        watch_state.mark_dirty();
+    });
+
+    // 4. Periodic save timer: every SAVE_INTERVAL, persist iff dirty. Also the
+    //    place where we honor the shutdown flag with a final save + exit.
+    let timer_index = index.clone();
+    let timer_state = save_state.clone();
+    let snapshot_path = config.snapshot_path.clone();
+    thread::spawn(move || loop {
+        // Wake frequently enough to react to shutdown promptly, but only
+        // persist on the SAVE_INTERVAL cadence.
+        let tick = Duration::from_millis(500);
+        let mut elapsed = Duration::ZERO;
+        while elapsed < SAVE_INTERVAL {
+            if SHUTDOWN.load(Ordering::SeqCst) {
+                let _ = timer_state.save_now(&timer_index, &snapshot_path);
+                std::process::exit(0);
+            }
+            thread::sleep(tick);
+            elapsed += tick;
+        }
+        if let Err(e) = timer_state.save_if_dirty(&timer_index, &snapshot_path) {
+            eprintln!("daemon: periodic save failed: {e}");
+        }
+    });
+
+    // 5. Bind the socket and serve forever on this thread.
+    let listener = match server::bind_listener(&config.socket_path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("daemon: failed to bind {:?}: {e}", config.socket_path);
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = server::accept_loop(listener, index) {
+        eprintln!("daemon: accept loop ended: {e}");
+    }
+    // accept_loop only returns on a fatal listener error; treat as exit.
+    std::process::exit(1);
 }
