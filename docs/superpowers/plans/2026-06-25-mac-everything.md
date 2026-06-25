@@ -384,7 +384,6 @@ pub fn run(args: Args, socket_path: &std::path::Path) -> std::io::Result<()>;
 
 ---
 
-I have full context now. Here is the workspace crate's section of the implementation plan.
 
 ## Workspace & tooling (crates/workspace)
 
@@ -826,7 +825,6 @@ I have enough context. Now I'll write the complete `core` crate plan section. Le
 
 A key design decision I need to settle: `remove_subtree` says implementations may tombstone. I'll use a tombstone flag stored in the entry. Since `Entry` is `#[repr(C)]` with a fixed serializable layout matching the contract verbatim, I cannot add a field to `Entry`. So tombstones must be tracked out-of-line in `Index`. But `Index`'s public fields are fixed too (`entries`, `name_arena`, `dir_map`). I can add a private `tombstoned: Vec<bool>` field to `Index` — the contract shows public fields and one private (`dir_map`); adding another private field is consistent with the spec since `persist::Snapshot` reconstructs from `entries`/`name_arena`/`dir_map` only. I'll handle tombstoning via a private field and exclude tombstoned entries on rebuild.
 
-Let me produce the deliverable.
 
 ## Index & search engine (crates/core)
 
@@ -1970,7 +1968,6 @@ Ties everything together. Iterates live (non-tombstoned) entries, matches the NA
 
 ---
 
-I have full context now. Here is the deliverable.
 
 ## Wire protocol (crates/ipc)
 
@@ -2500,7 +2497,6 @@ Produces: none (no new public surface; this task only adds tests and, if needed,
 
 ---
 
-I have full context now. Let me draft the scanner crate plan. The key FFI details I need to get right: `getattrlistbulk` signature, the `attrlist` struct, attribute bitmasks, and parsing the variable-length attribute buffer.
 
 Here is the deliverable:
 
@@ -4592,9 +4588,6 @@ git add crates/persist/tests/round_trip.rs && git commit -m "test(persist): add 
 
 ---
 
-Now I have full context. Let me write the watcher crate plan. This is FFI-heavy with the reconcile/diff logic as the cleverest part. Let me produce the complete Markdown deliverable.
-
-```markdown
 ## FSEvents incremental + replay (crates/watcher)
 
 This crate is the trickiest in the workspace. It does two things:
@@ -6104,11 +6097,8 @@ A final small gate: assert the crate's public surface matches the contract exact
   ```
   git add crates/watcher/src/lib.rs && git commit -m "test(watcher): lock public API surface and add reconcile doctest"
   ```
-```
 
 ---
-
-I have full context now. Let me write the daemon crate plan, matching the interface contracts verbatim.
 
 ## Orchestrator & socket server (crates/daemon)
 
@@ -7640,7 +7630,6 @@ Steps:
 
 ---
 
-Now I have full context. Let me draft the CLI crate section. Note one important detail: the `Args` struct in the contract has `mode: Mode`, `case_sensitive: bool`, `limit: usize` as fields — but clap can't derive `Mode` directly from `-g`. The contract shows these are the resolved fields, so I'll use a clap parser that takes raw flags and maps to this struct via a pure function, which matches the FOCUS ("TDD the arg-parsing -> Request mapping as a pure function").
 
 Here is the deliverable:
 

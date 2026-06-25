@@ -1,0 +1,22 @@
+[package]
+name = "daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mac-everything-daemon"
+path = "src/main.rs"
+
+[dependencies]
+core = { path = "../core" }
+scanner = { path = "../scanner" }
+watcher = { path = "../watcher" }
+persist = { path = "../persist" }
+ipc = { path = "../ipc" }
+serde.workspace = true
+toml.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
