@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use unicode_normalization::UnicodeNormalization;
 
 /// Search semantics. Owned by `core`; re-exported by `ipc`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +32,108 @@ pub struct Entry {
     pub flags:       u8,  // Flags bits (DIR / FILE)
     pub size:        u64,
     pub mtime:       i64, // seconds since Unix epoch
+}
+
+/// In-memory file index. No IO; pure data structure + search.
+pub struct Index {
+    pub entries:    Vec<Entry>,
+    pub name_arena: Vec<u8>, // all names concatenated, UTF-8 (always NFC)
+    // Path -> entry idx, maintained ONLY for directories, so watcher can
+    // resolve a changed dir path back to its Entry. Stored paths are the
+    // reconstructed absolute paths of directory entries.
+    dir_map: HashMap<PathBuf, u32>,
+    // Parallel to `entries`: true means the entry was removed (tombstoned).
+    // Private; never serialized. A reloaded index starts all-false.
+    tombstoned: Vec<bool>,
+}
+
+impl Index {
+    /// Empty index.
+    pub fn new() -> Index {
+        Index {
+            entries: Vec::new(),
+            name_arena: Vec::new(),
+            dir_map: HashMap::new(),
+            tombstoned: Vec::new(),
+        }
+    }
+
+    /// The UTF-8 name segment of entry `idx` (no path separators).
+    fn name_of(&self, idx: u32) -> &str {
+        let e = &self.entries[idx as usize];
+        let start = e.name_offset as usize;
+        let end = start + e.name_len as usize;
+        // Safe: arena only ever receives valid UTF-8 (push_str bytes).
+        std::str::from_utf8(&self.name_arena[start..end]).expect("arena is UTF-8")
+    }
+
+    /// Build the absolute path of `idx` by walking parent_idx to a root.
+    /// A root is `parent_idx == own idx`. Roots with an empty name represent
+    /// the filesystem root "/"; non-empty root names become "/name".
+    fn path_of(&self, idx: u32) -> PathBuf {
+        let mut segments: Vec<&str> = Vec::new();
+        let mut cur = idx;
+        loop {
+            let name = self.name_of(cur);
+            if !name.is_empty() {
+                segments.push(name);
+            }
+            let parent = self.entries[cur as usize].parent_idx;
+            if parent == cur {
+                break; // reached a root
+            }
+            cur = parent;
+        }
+        let mut path = PathBuf::from("/");
+        for seg in segments.iter().rev() {
+            path.push(seg);
+        }
+        path
+    }
+
+    /// Append an entry under `parent` (None == a new root whose parent_idx
+    /// points to itself). Returns the new entry's index. For directories the
+    /// entry is also registered in the dir_map (keyed by its reconstructed path).
+    pub fn add_entry(
+        &mut self,
+        parent: Option<u32>,
+        name: &str,
+        is_dir: bool,
+        size: u64,
+        mtime: i64,
+    ) -> u32 {
+        // Normalize the name to NFC before storing so APFS NFD names match.
+        let nfc: String = name.nfc().collect();
+        let name_offset = self.name_arena.len() as u32;
+        self.name_arena.extend_from_slice(nfc.as_bytes());
+        let name_len = nfc.len() as u16;
+
+        let new_idx = self.entries.len() as u32;
+        let parent_idx = parent.unwrap_or(new_idx); // root self-parents
+        let flags = if is_dir { Flags::DIR } else { Flags::FILE };
+
+        self.entries.push(Entry {
+            name_offset,
+            name_len,
+            parent_idx,
+            flags: flags.bits(),
+            size,
+            mtime,
+        });
+        self.tombstoned.push(false);
+
+        if is_dir {
+            let path = self.path_of(new_idx);
+            self.dir_map.insert(path, new_idx);
+        }
+        new_idx
+    }
+}
+
+impl Default for Index {
+    fn default() -> Index {
+        Index::new()
+    }
 }
 
 #[cfg(test)]
@@ -90,5 +195,58 @@ mod tests {
         let f = Flags::from_bits_truncate(e.flags);
         assert!(f.contains(Flags::DIR));
         assert!(!f.contains(Flags::FILE));
+    }
+
+    #[test]
+    fn add_root_self_parents_and_writes_arena() {
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "", true, 0, 0); // "/" represented by empty-name root
+        assert_eq!(root, 0);
+        assert_eq!(idx.entries.len(), 1);
+        assert_eq!(idx.entries[0].parent_idx, 0); // self-referential root
+        assert_eq!(idx.entries[0].name_len, 0);
+        assert!(Flags::from_bits_truncate(idx.entries[0].flags).contains(Flags::DIR));
+    }
+
+    #[test]
+    fn add_children_pack_into_arena_with_offsets() {
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "", true, 0, 0);
+        let a = idx.add_entry(Some(root), "alpha", true, 0, 10);
+        let b = idx.add_entry(Some(root), "beta.txt", false, 42, 20);
+        assert_eq!(a, 1);
+        assert_eq!(b, 2);
+        // alpha at offset 0, len 5
+        assert_eq!(idx.entries[1].name_offset, 0);
+        assert_eq!(idx.entries[1].name_len, 5);
+        // beta.txt right after, offset 5, len 8
+        assert_eq!(idx.entries[2].name_offset, 5);
+        assert_eq!(idx.entries[2].name_len, 8);
+        assert_eq!(&idx.name_arena, b"alphabeta.txt");
+        assert_eq!(idx.entries[2].parent_idx, root);
+        assert_eq!(idx.entries[2].size, 42);
+        assert_eq!(idx.entries[2].mtime, 20);
+        assert!(Flags::from_bits_truncate(idx.entries[2].flags).contains(Flags::FILE));
+    }
+
+    #[test]
+    fn add_entry_nfc_normalizes_name_in_arena() {
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "", true, 0, 0);
+        // NFD "é" = 'e' (0x65) + combining acute (0xCC 0x81 in UTF-8). After NFC it
+        // must become the single precomposed codepoint U+00E9 (0xC3 0xA9 in UTF-8).
+        let nfd = "cafe\u{0301}"; // c a f e ́  (NFD)
+        let e = idx.add_entry(Some(root), nfd, false, 0, 0);
+        let off = idx.entries[e as usize].name_offset as usize;
+        let len = idx.entries[e as usize].name_len as usize;
+        let stored = &idx.name_arena[off..off + len];
+        assert_eq!(stored, "caf\u{00e9}".as_bytes()); // NFC precomposed
+    }
+
+    #[test]
+    fn default_index_is_empty() {
+        let idx = Index::default();
+        assert!(idx.entries.is_empty());
+        assert!(idx.name_arena.is_empty());
     }
 }
