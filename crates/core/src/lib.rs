@@ -237,10 +237,11 @@ fn nfc_only(s: &str) -> String {
     s.nfc().collect()
 }
 
-/// True if `query_norm` occurs as a byte substring of `name_nfc`.
-/// Caller must pass `name_nfc` already in the SAME normalization/case form as
-/// `query_norm`: NFC-lowercased when `case_sensitive == false`, NFC-only when
-/// `case_sensitive == true`. Uses memchr to scan for the query's first byte.
+/// True if `query_norm` occurs as a byte substring of `name_raw` after normalization.
+/// The function internally normalizes `name_raw` to match the form of `query_norm`:
+/// NFC-lowercased when `case_sensitive == false`, NFC-only when `case_sensitive == true`.
+/// Caller must pass `query_norm` already normalized by the caller (e.g., by `search()`).
+/// Uses memchr to scan for the query's first byte.
 #[allow(dead_code)]
 fn substr_match(name_raw: &str, query_norm: &str, case_sensitive: bool) -> bool {
     let name_norm = if case_sensitive {
