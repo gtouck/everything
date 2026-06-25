@@ -50,6 +50,10 @@ final class FakeDaemon {
         guard conn >= 0 else { return }
         defer { close(conn) }
 
+        // 客户端取消时会先关连接；server 续写会 EPIPE 而非 SIGPIPE，避免杀掉自检进程
+        var nosigpipe: Int32 = 1
+        setsockopt(conn, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
+
         // 读请求帧：4 字节大端长度 + body（读掉即可）
         guard let lenData = readN(conn, 4) else { return }
         let n = lenData.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.bigEndian

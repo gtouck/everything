@@ -14,6 +14,10 @@ public final class DaemonClient: FileQuerying, Sendable {
         guard fd >= 0 else { throw DaemonError.io }
         defer { close(fd) }
 
+        // 写到对端已关闭的 socket 时返回 EPIPE 而非触发 SIGPIPE（否则 daemon 中途死会杀掉本进程）
+        var nosigpipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
+
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let pathOK: Bool = socketPath.withCString { src in
