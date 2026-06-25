@@ -130,6 +130,19 @@ everything ".log" -g | xargs ls -lh  # 配合管道使用（注意 glob 写法�
 
 ---
 
+## 图形客户端（可选）
+
+除 CLI 外，仓库 `ui/` 下提供一个最小的原生 macOS 搜索窗口（SwiftUI），作为 daemon 的另一个客户端。
+
+```bash
+cd ui
+swift run MacEverythingUI   # 需 mac-everything-daemon 已在运行
+```
+
+边打字边搜、`Glob`/`Aa` 开关、双击在 Finder 中显示。详见 `ui/README.md`。
+
+---
+
 ## 配置文件
 
 路径：`~/Library/Application Support/mac-everything/config.toml`
