@@ -66,11 +66,23 @@ pub(crate) fn reconcile_children(
         diff.removed.push(name);
     }
 
-    // Additions: fresh names not in (the now-pruned) old set.
+    // Additions + in-place updates.
     for fe in fresh {
-        if !old_by_name.contains_key(&fe.name) {
-            index.add_entry(Some(dir_idx), &fe.name, fe.is_dir, fe.size, fe.mtime);
-            diff.added.push(fe.name.clone());
+        match old_by_name.get(&fe.name).copied() {
+            None => {
+                index.add_entry(Some(dir_idx), &fe.name, fe.is_dir, fe.size, fe.mtime);
+                diff.added.push(fe.name.clone());
+            }
+            Some(existing) => {
+                let e = index.entries[existing as usize];
+                if e.size != fe.size || e.mtime != fe.mtime {
+                    // No metadata setter in the contract: re-add under the
+                    // same parent with fresh metadata, drop the stale entry.
+                    index.remove_subtree(existing);
+                    index.add_entry(Some(dir_idx), &fe.name, fe.is_dir, fe.size, fe.mtime);
+                    diff.updated.push(fe.name.clone());
+                }
+            }
         }
     }
 
@@ -150,5 +162,43 @@ mod tests {
             index.children(dir).into_iter().map(|c| child_name(&index, c)).collect();
         assert!(names.contains(&"new.txt".to_string()));
         assert!(names.contains(&"old.txt".to_string()));
+    }
+
+    #[test]
+    fn reconcile_children_updates_changed_size_or_mtime() {
+        let mut index = core::Index::new();
+        let dir = index.add_entry(None, "/d", true, 0, 0);
+        let f = index.add_entry(Some(dir), "f.txt", false, 10, 100);
+
+        // Confirm starting metadata.
+        assert_eq!(index.entries[f as usize].size, 10);
+        assert_eq!(index.entries[f as usize].mtime, 100);
+
+        // fresh: same name, grown + newer mtime.
+        let fresh = vec![raw("f.txt", false, 99, 200)];
+        let diff = reconcile_children(&mut index, dir, &fresh);
+
+        assert!(diff.added.is_empty());
+        assert!(diff.removed.is_empty());
+        assert_eq!(diff.updated, vec!["f.txt".to_string()]);
+
+        // Exactly one child named f.txt, now carrying the new metadata.
+        let kids = index.children(dir);
+        assert_eq!(kids.len(), 1);
+        let kid = kids[0];
+        assert_eq!(child_name(&index, kid), "f.txt");
+        assert_eq!(index.entries[kid as usize].size, 99);
+        assert_eq!(index.entries[kid as usize].mtime, 200);
+    }
+
+    #[test]
+    fn reconcile_children_no_change_yields_empty_diff() {
+        let mut index = core::Index::new();
+        let dir = index.add_entry(None, "/d", true, 0, 0);
+        index.add_entry(Some(dir), "f.txt", false, 10, 100);
+
+        let fresh = vec![raw("f.txt", false, 10, 100)];
+        let diff = reconcile_children(&mut index, dir, &fresh);
+        assert!(diff.is_empty());
     }
 }
