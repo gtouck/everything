@@ -223,6 +223,84 @@ mod tests {
     }
 
     #[test]
+    fn load_missing_file_returns_ok_none() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let path = tmp.path().join("does-not-exist.bin");
+        let result = load(&path).expect("missing file must not be an Err");
+        assert!(result.is_none(), "missing file must yield Ok(None)");
+    }
+
+    #[test]
+    fn load_corrupt_file_returns_err() {
+        use std::io::Write;
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let path = tmp.path().join("snapshot.bin");
+
+        // Write garbage that is not a valid bincode-encoded Snapshot.
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(b"this is not a bincode snapshot \x00\x01\x02\xff").unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+
+        let result = load(&path);
+        assert!(
+            result.is_err(),
+            "corrupt snapshot must be Err so the daemon falls back to full scan; got {:?}",
+            result.map(|o| o.map(|(_, id)| id))
+        );
+    }
+
+    #[test]
+    fn load_truncated_file_returns_err() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let path = tmp.path().join("snapshot.bin");
+
+        let mut idx = core::Index::new();
+        let root = idx.add_entry(None, "a", true, 0, 100);
+        idx.add_entry(Some(root), "b", false, 7, 200);
+        save(&idx, 7, &path).expect("save");
+
+        // Truncate to half the bytes to simulate a partial write / disk error.
+        let full = std::fs::read(&path).unwrap();
+        assert!(full.len() > 2, "need a non-trivial file to truncate");
+        std::fs::write(&path, &full[..full.len() / 2]).unwrap();
+
+        let result = load(&path);
+        assert!(
+            result.is_err(),
+            "truncated snapshot must be Err; got {:?}",
+            result.map(|o| o.map(|(_, id)| id))
+        );
+    }
+
+    #[test]
+    fn save_is_byte_stable_for_identical_input() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let path_a = tmp.path().join("a.bin");
+        let path_b = tmp.path().join("b.bin");
+
+        // Build an index with several directories so dir_map has multiple
+        // pairs (this is where HashMap order would otherwise leak in).
+        let mut idx = core::Index::new();
+        let root = idx.add_entry(None, "root", true, 0, 1);
+        let d1 = idx.add_entry(Some(root), "alpha", true, 0, 2);
+        let d2 = idx.add_entry(Some(root), "beta", true, 0, 3);
+        let _d3 = idx.add_entry(Some(root), "gamma", true, 0, 4);
+        idx.add_entry(Some(d1), "f1", false, 10, 5);
+        idx.add_entry(Some(d2), "f2", false, 20, 6);
+
+        save(&idx, 99, &path_a).expect("save a");
+        save(&idx, 99, &path_b).expect("save b");
+
+        let bytes_a = std::fs::read(&path_a).unwrap();
+        let bytes_b = std::fs::read(&path_b).unwrap();
+        assert_eq!(
+            bytes_a, bytes_b,
+            "two saves of the same index must produce byte-identical snapshots"
+        );
+    }
+
+    #[test]
     fn save_overwrites_existing_snapshot() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let path = tmp.path().join("snapshot.bin");
