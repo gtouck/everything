@@ -2,7 +2,6 @@
 //!
 //! Layout and constants taken verbatim from `<sys/attr.h>` and `<sys/vnode.h>`.
 #![allow(non_camel_case_types)]
-#![allow(dead_code)] // constants, structs, and fn used by scanner-3/4
 
 use libc::{c_int, c_void, size_t};
 

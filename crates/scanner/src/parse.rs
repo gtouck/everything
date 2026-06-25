@@ -1,7 +1,5 @@
 //! Parse a single packed getattrlistbulk entry into a RawEntry.
 
-#![allow(dead_code)] // parse_entry and helpers used by scanner-4
-
 use crate::ffi::{
     attribute_set_t, attrreference_t, ATTR_CMN_MODTIME, ATTR_CMN_NAME, ATTR_CMN_OBJTYPE,
     ATTR_FILE_DATALENGTH, VDIR,
