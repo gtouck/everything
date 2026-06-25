@@ -40,6 +40,18 @@ impl Excludes {
             names: vec![".Trashes".to_string()],
         }
     }
+
+    /// True if `path` (whose file name is `name`) should be skipped.
+    ///
+    /// A path is excluded when it equals or is nested under any configured
+    /// prefix (compared on whole path components, so `/dev` does not match
+    /// `/developer`), or when its bare file name equals a configured name.
+    pub fn is_excluded(&self, path: &Path, name: &str) -> bool {
+        if self.names.iter().any(|n| n == name) {
+            return true;
+        }
+        self.prefixes.iter().any(|p| path.starts_with(p))
+    }
 }
 
 use crate::ffi::{
@@ -131,6 +143,34 @@ pub fn scan_dir(path: &Path) -> io::Result<Vec<RawEntry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_excluded_matches_prefix() {
+        let ex = Excludes::defaults();
+        // The path itself equals a prefix.
+        assert!(ex.is_excluded(Path::new("/System"), "System"));
+        // A path strictly under a prefix.
+        assert!(ex.is_excluded(Path::new("/System/Library"), "Library"));
+        assert!(ex.is_excluded(Path::new("/private/var/folders/xx/zz"), "zz"));
+    }
+
+    #[test]
+    fn is_excluded_matches_basename() {
+        let ex = Excludes::defaults();
+        // .Trashes anywhere is excluded by bare name.
+        assert!(ex.is_excluded(Path::new("/Volumes/Foo/.Trashes"), ".Trashes"));
+    }
+
+    #[test]
+    fn is_excluded_allows_normal_paths() {
+        let ex = Excludes::defaults();
+        assert!(!ex.is_excluded(Path::new("/Users/me/Documents"), "Documents"));
+        // "/dev" is a prefix but "/developer" must NOT match it (component boundary).
+        assert!(!ex.is_excluded(Path::new("/developer"), "developer"));
+        // Empty excludes never match.
+        let empty = Excludes::default();
+        assert!(!empty.is_excluded(Path::new("/System"), "System"));
+    }
 
     #[test]
     fn raw_entry_equality() {
