@@ -4,6 +4,7 @@
 mod ffi;
 mod marshal;
 mod reconcile;
+mod trampoline;
 pub use reconcile::{reconcile, Diff};
 
 /// FSEventStreamEventId — the replayable FSEvents sequence number.
