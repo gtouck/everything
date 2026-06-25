@@ -181,4 +181,88 @@ mod tests {
         assert_eq!(resp_back.paths, resp.paths);
         assert_eq!(resp_back.done, resp.done);
     }
+
+    /// Test-only reader that returns at most `chunk` bytes per `read` call,
+    /// simulating a socket that delivers a frame across many short reads.
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        chunk: usize,
+    }
+
+    impl<'a> ChunkedReader<'a> {
+        fn new(data: &'a [u8], chunk: usize) -> ChunkedReader<'a> {
+            ChunkedReader { data, pos: 0, chunk }
+        }
+    }
+
+    impl<'a> std::io::Read for ChunkedReader<'a> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let remaining = self.data.len() - self.pos;
+            if remaining == 0 {
+                return Ok(0); // EOF
+            }
+            let n = remaining.min(self.chunk).min(out.len());
+            out[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_msg_reassembles_one_byte_at_a_time() {
+        let req = Request {
+            query: "boundary".to_string(),
+            mode: Mode::Glob,
+            case_sensitive: true,
+            limit: 42,
+        };
+
+        let mut buf: Vec<u8> = Vec::new();
+        write_msg(&mut buf, &req).expect("write_msg");
+
+        // chunk = 1 forces the length prefix itself to span 4 separate reads,
+        // then the body to arrive one byte per read.
+        let mut reader = ChunkedReader::new(&buf, 1);
+        let got: Request = read_msg(&mut reader).expect("read_msg over short reads");
+        assert_eq!(got.query, req.query);
+        assert_eq!(got.mode, req.mode);
+        assert_eq!(got.case_sensitive, req.case_sensitive);
+        assert_eq!(got.limit, req.limit);
+    }
+
+    #[test]
+    fn read_msg_on_empty_stream_is_unexpected_eof() {
+        use std::io::Cursor;
+        let mut cursor = Cursor::new(Vec::<u8>::new());
+        let result: io::Result<Request> = read_msg(&mut cursor);
+        let err = result.expect_err("empty stream must error");
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn read_msg_truncated_body_is_unexpected_eof() {
+        use std::io::Cursor;
+        // Prefix says 100 bytes; we provide only 3.
+        let mut frame: Vec<u8> = Vec::new();
+        frame.extend_from_slice(&100u32.to_be_bytes());
+        frame.extend_from_slice(b"abc");
+        let mut cursor = Cursor::new(frame);
+        let result: io::Result<Response> = read_msg(&mut cursor);
+        let err = result.expect_err("truncated body must error");
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn read_msg_malformed_json_body_is_invalid_data() {
+        use std::io::Cursor;
+        let body = b"not json at all";
+        let mut frame: Vec<u8> = Vec::new();
+        frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(body);
+        let mut cursor = Cursor::new(frame);
+        let result: io::Result<Response> = read_msg(&mut cursor);
+        let err = result.expect_err("malformed JSON must error");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
 }
