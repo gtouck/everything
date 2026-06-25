@@ -1,6 +1,7 @@
 //! Full-disk scanner: getattrlistbulk FFI + parallel BFS walk feeding core::Index.
 
 mod ffi;
+mod parse;
 
 use std::path::PathBuf;
 
