@@ -1,4 +1,5 @@
-//! `everything` thin-client binary entry point. The real flow lives in the
-//! `cli` library (`cli::run`); this is a thin wrapper added in the `cli`
-//! implementation section.
-fn main() {}
+fn main() -> std::process::ExitCode {
+    // Real wiring is added in Task cli-5; this placeholder keeps the binary
+    // target compiling while the library is built up test-first.
+    std::process::ExitCode::SUCCESS
+}
