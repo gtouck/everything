@@ -27,7 +27,7 @@ pub struct Args {
 /// Literal flag layout parsed by clap. `args_from_raw` maps this onto `Args`.
 #[derive(Debug, Parser)]
 #[command(name = "everything", about = "Fast filename search over the local index")]
-struct RawCli {
+pub struct RawCli {
     /// Substring (default) or glob (`-g`) query against the file name segment.
     pub query: String,
 
@@ -42,6 +42,17 @@ struct RawCli {
     /// Maximum number of results to print.
     #[arg(short = 'n', long = "limit", default_value_t = 1000)]
     pub limit: usize,
+}
+
+/// Map the literal parsed flags onto the resolved `Args`. Pure: no IO, no
+/// global state. `-g` selects `Mode::Glob`, otherwise `Mode::Substr`.
+pub fn args_from_raw(raw: RawCli) -> Args {
+    Args {
+        query: raw.query,
+        mode: if raw.glob { Mode::Glob } else { Mode::Substr },
+        case_sensitive: raw.case_sensitive,
+        limit: raw.limit,
+    }
 }
 
 #[cfg(test)]
@@ -111,5 +122,26 @@ mod tests {
     fn test_args_limit_flag() {
         let args = Args::parse_from(["everything", "-n", "200", "query"]);
         assert_eq!(args.limit, 200);
+    }
+}
+
+#[cfg(test)]
+mod arg_mapping_tests {
+    use super::*;
+    use ipc::Mode;
+
+    #[test]
+    fn default_flags_give_substr_case_insensitive_limit_1000() {
+        let raw = RawCli {
+            query: "needle".to_string(),
+            glob: false,
+            case_sensitive: false,
+            limit: 1000,
+        };
+        let args = args_from_raw(raw);
+        assert_eq!(args.query, "needle");
+        assert_eq!(args.mode, Mode::Substr);
+        assert!(!args.case_sensitive);
+        assert_eq!(args.limit, 1000);
     }
 }
