@@ -214,6 +214,55 @@ impl Index {
         );
         self.path_of(idx)
     }
+
+    /// Search the name_arena. `mode` selects substr vs glob; matching is on the
+    /// name segment only. When `case_sensitive` is false, both query and names
+    /// are NFC-normalized and compared case-insensitively; substr uses memchr.
+    /// Returns at most `limit` reconstructed absolute paths.
+    pub fn search(
+        &self,
+        query: &str,
+        mode: Mode,
+        case_sensitive: bool,
+        limit: usize,
+    ) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        if limit == 0 {
+            return out;
+        }
+        // Normalize the query once into the comparison form.
+        let query_norm = if case_sensitive {
+            nfc_only(query)
+        } else {
+            nfc_lower(query)
+        };
+
+        for i in 0..self.entries.len() {
+            let i = i as u32;
+            if self.tombstoned[i as usize] {
+                continue;
+            }
+            let name = self.name_of(i);
+            let hit = match mode {
+                Mode::Substr => substr_match(name, &query_norm, case_sensitive),
+                Mode::Glob => {
+                    let name_norm = if case_sensitive {
+                        nfc_only(name)
+                    } else {
+                        nfc_lower(name)
+                    };
+                    glob_match(&query_norm, &name_norm)
+                }
+            };
+            if hit {
+                out.push(self.reconstruct_path(i));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
+    }
 }
 
 impl Default for Index {
@@ -224,7 +273,6 @@ impl Default for Index {
 
 /// NFC-normalize then ASCII/Unicode-lowercase. Used for case-insensitive
 /// comparison after the APFS NFD/NFC unification.
-#[allow(dead_code)]
 fn nfc_lower(s: &str) -> String {
     let nfc: String = s.nfc().collect();
     nfc.to_lowercase()
@@ -232,7 +280,6 @@ fn nfc_lower(s: &str) -> String {
 
 /// NFC-normalize only (case preserved). Used for case-sensitive comparison so
 /// NFD vs NFC inputs still match while case is honored.
-#[allow(dead_code)]
 fn nfc_only(s: &str) -> String {
     s.nfc().collect()
 }
@@ -240,7 +287,6 @@ fn nfc_only(s: &str) -> String {
 /// Glob match supporting `*` (zero-or-more chars) and `?` (exactly one char).
 /// Operates over Unicode scalar values so multi-byte codepoints count once.
 /// All other characters match literally. Uses iterative backtracking on `*`.
-#[allow(dead_code)]
 fn glob_match(pattern: &str, text: &str) -> bool {
     let pat: Vec<char> = pattern.chars().collect();
     let txt: Vec<char> = text.chars().collect();
@@ -280,7 +326,6 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 /// NFC-lowercased when `case_sensitive == false`, NFC-only when `case_sensitive == true`.
 /// Caller must pass `query_norm` already normalized by the caller (e.g., by `search()`).
 /// Uses memchr to scan for the query's first byte.
-#[allow(dead_code)]
 fn substr_match(name_raw: &str, query_norm: &str, case_sensitive: bool) -> bool {
     let name_norm = if case_sensitive {
         nfc_only(name_raw)
@@ -615,5 +660,92 @@ mod tests {
     fn glob_multibyte_chars_are_single_positions() {
         assert!(glob_match("caf?", "caf\u{00e9}")); // ? matches the precomposed é
         assert!(glob_match("c*\u{00e9}", "caf\u{00e9}"));
+    }
+
+    // ── search() tests (core-9) ──────────────────────────────────────────────
+
+    fn fixture() -> Index {
+        // Layout:
+        //   /
+        //   ├─ src (dir)
+        //   │   ├─ main.rs
+        //   │   └─ lib.rs
+        //   ├─ README.md
+        //   └─ Cafe\u{0301}.txt   (stored NFC as "Café.txt")
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "", true, 0, 0);
+        let src = idx.add_entry(Some(root), "src", true, 0, 0);
+        idx.add_entry(Some(src), "main.rs", false, 0, 0);
+        idx.add_entry(Some(src), "lib.rs", false, 0, 0);
+        idx.add_entry(Some(root), "README.md", false, 0, 0);
+        idx.add_entry(Some(root), "Cafe\u{0301}.txt", false, 0, 0);
+        idx
+    }
+
+    #[test]
+    fn search_substr_case_insensitive_matches_name_only() {
+        let idx = fixture();
+        let mut got = idx.search("rs", Mode::Substr, false, 100);
+        got.sort();
+        assert_eq!(
+            got,
+            vec![PathBuf::from("/src/lib.rs"), PathBuf::from("/src/main.rs")]
+        );
+    }
+
+    #[test]
+    fn search_substr_case_sensitive() {
+        let idx = fixture();
+        // "readme" lowercase won't hit case-sensitively; "README" will.
+        assert!(idx.search("readme", Mode::Substr, true, 100).is_empty());
+        assert_eq!(
+            idx.search("README", Mode::Substr, true, 100),
+            vec![PathBuf::from("/README.md")]
+        );
+    }
+
+    #[test]
+    fn search_substr_matches_nfd_query_against_nfc_name() {
+        let idx = fixture();
+        // Query typed in NFD must find the NFC-stored "Café.txt".
+        let got = idx.search("cafe\u{0301}", Mode::Substr, false, 100);
+        assert_eq!(got, vec![PathBuf::from("/Caf\u{00e9}.txt")]);
+    }
+
+    #[test]
+    fn search_glob_matches_name_segment() {
+        let idx = fixture();
+        let mut got = idx.search("*.rs", Mode::Glob, false, 100);
+        got.sort();
+        assert_eq!(
+            got,
+            vec![PathBuf::from("/src/lib.rs"), PathBuf::from("/src/main.rs")]
+        );
+        assert_eq!(
+            idx.search("READ?E.md", Mode::Glob, false, 100),
+            vec![PathBuf::from("/README.md")]
+        );
+    }
+
+    #[test]
+    fn search_honors_limit() {
+        let idx = fixture();
+        // "" substr matches every live entry including dirs; limit caps the count.
+        let got = idx.search("", Mode::Substr, false, 2);
+        assert_eq!(got.len(), 2);
+        assert!(idx.search("", Mode::Substr, false, 0).is_empty());
+    }
+
+    #[test]
+    fn search_excludes_tombstoned_entries() {
+        let mut idx = fixture();
+        let src = idx.dir_idx(Path::new("/src")).unwrap();
+        idx.remove_subtree(src);
+        // main.rs/lib.rs gone; README still matches a broad query.
+        assert!(idx.search("rs", Mode::Substr, false, 100).is_empty());
+        assert_eq!(
+            idx.search("README", Mode::Substr, false, 100),
+            vec![PathBuf::from("/README.md")]
+        );
     }
 }
