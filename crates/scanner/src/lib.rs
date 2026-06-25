@@ -24,6 +24,24 @@ pub struct Excludes {
     pub names: Vec<String>,     // skip any entry whose file name equals one of these (e.g. .Trashes)
 }
 
+impl Excludes {
+    /// The project's default exclusion list (see Global Constraints): firmlink
+    /// dedup (`/System`), device nodes (`/dev`), Spotlight/FSEvents metadata,
+    /// and the per-user temp cache, plus the bare `.Trashes` name.
+    pub fn defaults() -> Excludes {
+        Excludes {
+            prefixes: vec![
+                PathBuf::from("/System"),
+                PathBuf::from("/dev"),
+                PathBuf::from("/.Spotlight-V100"),
+                PathBuf::from("/.fseventsd"),
+                PathBuf::from("/private/var/folders"),
+            ],
+            names: vec![".Trashes".to_string()],
+        }
+    }
+}
+
 use crate::ffi::{
     attrlist, getattrlistbulk_raw, ATTR_BIT_MAP_COUNT, ATTR_CMN_MODTIME, ATTR_CMN_NAME,
     ATTR_CMN_OBJTYPE, ATTR_CMN_RETURNED_ATTRS, ATTR_FILE_DATALENGTH, FSOPT_PACK_INVAL_ATTRS,
@@ -119,5 +137,22 @@ mod tests {
         let a = RawEntry { name: "foo".into(), is_dir: true, size: 0, mtime: 1 };
         let b = RawEntry { name: "foo".into(), is_dir: true, size: 0, mtime: 1 };
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn defaults_contains_spec_list() {
+        let ex = Excludes::defaults();
+        let prefixes: Vec<&str> = ex.prefixes.iter().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(
+            prefixes,
+            vec![
+                "/System",
+                "/dev",
+                "/.Spotlight-V100",
+                "/.fseventsd",
+                "/private/var/folders",
+            ]
+        );
+        assert_eq!(ex.names, vec![".Trashes".to_string()]);
     }
 }
