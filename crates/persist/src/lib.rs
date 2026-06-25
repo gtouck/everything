@@ -30,6 +30,69 @@ pub fn ensure_parent_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+use serde::{Deserialize, Serialize};
+
+/// Serializable snapshot of an Index plus the watcher resume point.
+/// `dir_map` is serialized as a flat Vec of (path, idx) pairs (HashMap is not
+/// order-stable for bincode); load() rebuilds the HashMap from it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub entries:       Vec<core::Entry>,
+    pub name_arena:    Vec<u8>,
+    pub dir_map:       Vec<(PathBuf, u32)>,
+    pub last_event_id: u64,
+}
+
+/// Build a Snapshot from an Index, sorting the dir_map pairs by path so the
+/// encoded bytes are a deterministic function of index contents (bincode does
+/// not impose any order, and HashMap iteration order is nondeterministic).
+fn snapshot_from_index(index: &core::Index, last_event_id: u64) -> Snapshot {
+    let mut dir_map = index.dir_map_pairs();
+    dir_map.sort_by(|a, b| a.0.cmp(&b.0));
+    Snapshot {
+        entries: index.entries.clone(),
+        name_arena: index.name_arena.clone(),
+        dir_map,
+        last_event_id,
+    }
+}
+
+/// Serialize `index` + `last_event_id` to `path` via bincode, written
+/// atomically: encode to a uniquely-named temp file in the same directory,
+/// fsync it, then rename over `path`. rename(2) within one directory is atomic
+/// on APFS, so a reader never observes a partially written snapshot.
+pub fn save(index: &core::Index, last_event_id: u64, path: &Path) -> io::Result<()> {
+    ensure_parent_dir(path)?;
+
+    let snapshot = snapshot_from_index(index, last_event_id);
+    let bytes = bincode::serialize(&snapshot)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+
+    // Temp file in the SAME directory as `path` so the final rename stays on
+    // one filesystem (cross-device rename would fail). Name is derived from the
+    // process id to avoid clobbering a concurrent save.
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "snapshot.bin".to_string());
+    let tmp_path = parent.join(format!(".{}.tmp.{}", file_name, std::process::id()));
+
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    } // file closed here
+
+    // Atomic replace. On error, best-effort remove the temp file.
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,5 +118,53 @@ mod tests {
         assert!(nested.parent().unwrap().is_dir(), "parent dir must now exist");
         // Idempotent: a second call must not error.
         ensure_parent_dir(&nested).expect("second call should be a no-op");
+    }
+
+    #[test]
+    fn save_writes_a_nonempty_file() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let path = tmp.path().join("snapshot.bin");
+
+        let mut idx = core::Index::new();
+        let root = idx.add_entry(None, "a", true, 0, 100);
+        idx.add_entry(Some(root), "b", false, 7, 200);
+
+        save(&idx, 42, &path).expect("save must succeed");
+
+        let meta = std::fs::metadata(&path).expect("file must exist after save");
+        assert!(meta.len() > 0, "snapshot file must be non-empty");
+        // No temp file must be left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "snapshot.bin")
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected leftover files: {:?}", leftovers);
+    }
+
+    #[test]
+    fn save_overwrites_existing_snapshot() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let path = tmp.path().join("snapshot.bin");
+
+        let mut a = core::Index::new();
+        a.add_entry(None, "first", true, 0, 1);
+        save(&a, 1, &path).expect("first save");
+        let first_len = std::fs::metadata(&path).unwrap().len();
+
+        let mut b = core::Index::new();
+        let r = b.add_entry(None, "second", true, 0, 2);
+        b.add_entry(Some(r), "child", false, 99, 3);
+        save(&b, 2, &path).expect("second save");
+        let second_len = std::fs::metadata(&path).unwrap().len();
+
+        // The second index is larger, so the file must have grown; more
+        // importantly, the file must reflect the second save, which we verify
+        // structurally by decoding (load is tested in persist-4; here we just
+        // assert the file changed and only one file exists).
+        assert_ne!(first_len, second_len, "file content should reflect the new index");
+        let count = std::fs::read_dir(tmp.path()).unwrap().count();
+        assert_eq!(count, 1, "only the final snapshot file should remain");
     }
 }
