@@ -1,4 +1,7 @@
-//! FSEvents-based incremental directory watcher (macOS only).
-//!
-//! `EventId`, `WatcherHandle`, `start`, and the FFI module are added in the
-//! `watcher` implementation section.
+//! FSEvents-based incremental watcher + replay, plus the directory
+//! reconciliation/diff used by the daemon's `on_change`.
+
+mod ffi;
+
+/// FSEventStreamEventId — the replayable FSEvents sequence number.
+pub type EventId = u64;
