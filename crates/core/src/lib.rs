@@ -237,6 +237,44 @@ fn nfc_only(s: &str) -> String {
     s.nfc().collect()
 }
 
+/// Glob match supporting `*` (zero-or-more chars) and `?` (exactly one char).
+/// Operates over Unicode scalar values so multi-byte codepoints count once.
+/// All other characters match literally. Uses iterative backtracking on `*`.
+#[allow(dead_code)]
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let pat: Vec<char> = pattern.chars().collect();
+    let txt: Vec<char> = text.chars().collect();
+
+    let mut p = 0usize; // index into pat
+    let mut t = 0usize; // index into txt
+    // Backtrack anchors: where the last `*` was, and where in txt we may resume.
+    let mut star_p: Option<usize> = None;
+    let mut star_t = 0usize;
+
+    while t < txt.len() {
+        if p < pat.len() && (pat[p] == '?' || pat[p] == txt[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pat.len() && pat[p] == '*' {
+            star_p = Some(p);
+            star_t = t;
+            p += 1; // tentatively consume zero chars for the star
+        } else if let Some(sp) = star_p {
+            // Mismatch: let the last `*` swallow one more char and retry.
+            p = sp + 1;
+            star_t += 1;
+            t = star_t;
+        } else {
+            return false;
+        }
+    }
+    // Consume any trailing stars in the pattern.
+    while p < pat.len() && pat[p] == '*' {
+        p += 1;
+    }
+    p == pat.len()
+}
+
 /// True if `query_norm` occurs as a byte substring of `name_raw` after normalization.
 /// The function internally normalizes `name_raw` to match the form of `query_norm`:
 /// NFC-lowercased when `case_sensitive == false`, NFC-only when `case_sensitive == true`.
@@ -536,5 +574,46 @@ mod tests {
     fn nfc_lower_normalizes_and_lowercases() {
         assert_eq!(nfc_lower("CAFE\u{0301}"), "caf\u{00e9}");
         assert_eq!(nfc_only("CAFE\u{0301}"), "CAF\u{00c9}");
+    }
+
+    #[test]
+    fn glob_literal_and_full_match() {
+        assert!(glob_match("file.txt", "file.txt"));
+        assert!(!glob_match("file.txt", "file.txtx"));
+        assert!(!glob_match("file.txt", "xfile.txt"));
+    }
+
+    #[test]
+    fn glob_question_matches_exactly_one() {
+        assert!(glob_match("f?le", "file"));
+        assert!(glob_match("f?le", "fale"));
+        assert!(!glob_match("f?le", "fle"));   // ? needs one char
+        assert!(!glob_match("f?le", "faile")); // ? is exactly one
+    }
+
+    #[test]
+    fn glob_star_zero_or_more() {
+        assert!(glob_match("*", ""));
+        assert!(glob_match("*", "anything"));
+        assert!(glob_match("*.txt", ".txt"));       // leading * matches empty
+        assert!(glob_match("*.txt", "report.txt"));
+        assert!(glob_match("report.*", "report."));  // trailing * matches empty
+        assert!(glob_match("report.*", "report.pdf"));
+        assert!(glob_match("a*b*c", "axxbyyc"));
+        assert!(!glob_match("*.txt", "report.pdf"));
+    }
+
+    #[test]
+    fn glob_star_collapses_and_mixes_with_question() {
+        assert!(glob_match("**", "abc"));        // consecutive stars
+        assert!(glob_match("a*?c", "abxc"));
+        assert!(glob_match("a*?c", "abc"));      // * empty, ? = b
+        assert!(!glob_match("a*?c", "ac"));      // ? has nothing to match
+    }
+
+    #[test]
+    fn glob_multibyte_chars_are_single_positions() {
+        assert!(glob_match("caf?", "caf\u{00e9}")); // ? matches the precomposed é
+        assert!(glob_match("c*\u{00e9}", "caf\u{00e9}"));
     }
 }
