@@ -48,3 +48,26 @@ fn build_index_uses_snapshot_when_present() {
     let hits = index.search("gamma", Mode::Substr, false, 10);
     assert_eq!(hits.len(), 1, "snapshot content must be searchable: {hits:?}");
 }
+
+#[test]
+fn build_index_falls_back_on_corrupt_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let support = tmp.path().join("support");
+    fs::create_dir_all(&support).unwrap();
+    let mut cfg = daemon::config::from_support_dir(&support);
+    // Garbage bytes at the snapshot path → persist::load returns Err(_).
+    fs::write(&cfg.snapshot_path, b"not valid snapshot data").unwrap();
+    let tree = tmp.path().join("tree");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("delta.txt"), b"d").unwrap();
+    cfg.roots = vec![tree];
+    cfg.excludes = scanner::Excludes::default();
+
+    let (index, last_event_id) = daemon::index_build::build_index(&cfg);
+    assert_eq!(last_event_id, 0, "corrupt snapshot must yield fresh id 0");
+    let hits = index.search("delta", Mode::Substr, false, 10);
+    assert!(
+        hits.iter().any(|p| p.ends_with("delta.txt")),
+        "full scan should have indexed delta.txt, got {hits:?}"
+    );
+}
