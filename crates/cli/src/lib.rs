@@ -1,5 +1,8 @@
 use clap::Parser;
 use ipc::Mode;
+use std::io::{self, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 
 /// Parsed command line (resolved shape consumed by the rest of the crate):
 ///   everything <query> [-g] [-i] [-n <limit>]
@@ -64,6 +67,51 @@ pub fn request_from_args(args: &Args) -> ipc::Request {
         case_sensitive: args.case_sensitive,
         limit: args.limit,
     }
+}
+
+/// Connect to the daemon socket, send one request, stream responses to
+/// `out`, printing one path per line. A connect failure is reported as
+/// "daemon not running" on stderr and surfaced as the original io::Error.
+pub fn run_with_writer<W: Write>(
+    args: Args,
+    socket_path: &Path,
+    out: &mut W,
+) -> io::Result<()> {
+    let mut stream = match UnixStream::connect(socket_path) {
+        Ok(s) => s,
+        Err(e) => {
+            // NotFound (no socket file) and ConnectionRefused (file exists,
+            // no listener) both mean the daemon isn't up.
+            eprintln!(
+                "everything: daemon not running (could not connect to {})",
+                socket_path.display()
+            );
+            return Err(e);
+        }
+    };
+
+    let request = request_from_args(&args);
+    ipc::write_msg(&mut stream, &request)?;
+
+    loop {
+        let batch: ipc::Response = ipc::read_msg(&mut stream)?;
+        for path in &batch.paths {
+            writeln!(out, "{}", path)?;
+        }
+        if batch.done {
+            break;
+        }
+    }
+    out.flush()?;
+    Ok(())
+}
+
+/// Connect to `socket_path`, send one ipc::Request, read streamed
+/// ipc::Response batches until `done`, printing one path per line to stdout.
+pub fn run(args: Args, socket_path: &Path) -> io::Result<()> {
+    let stdout = io::stdout();
+    let mut handle = stdout.lock();
+    run_with_writer(args, socket_path, &mut handle)
 }
 
 #[cfg(test)]
