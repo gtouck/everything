@@ -222,6 +222,61 @@ impl Default for Index {
     }
 }
 
+/// NFC-normalize then ASCII/Unicode-lowercase. Used for case-insensitive
+/// comparison after the APFS NFD/NFC unification.
+#[allow(dead_code)]
+fn nfc_lower(s: &str) -> String {
+    let nfc: String = s.nfc().collect();
+    nfc.to_lowercase()
+}
+
+/// NFC-normalize only (case preserved). Used for case-sensitive comparison so
+/// NFD vs NFC inputs still match while case is honored.
+#[allow(dead_code)]
+fn nfc_only(s: &str) -> String {
+    s.nfc().collect()
+}
+
+/// True if `query_norm` occurs as a byte substring of `name_nfc`.
+/// Caller must pass `name_nfc` already in the SAME normalization/case form as
+/// `query_norm`: NFC-lowercased when `case_sensitive == false`, NFC-only when
+/// `case_sensitive == true`. Uses memchr to scan for the query's first byte.
+#[allow(dead_code)]
+fn substr_match(name_raw: &str, query_norm: &str, case_sensitive: bool) -> bool {
+    let name_norm = if case_sensitive {
+        nfc_only(name_raw)
+    } else {
+        nfc_lower(name_raw)
+    };
+    let needle_owned;
+    let needle: &[u8] = if case_sensitive {
+        query_norm.as_bytes()
+    } else {
+        needle_owned = nfc_lower(query_norm);
+        needle_owned.as_bytes()
+    };
+    let hay = name_norm.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > hay.len() {
+        return false;
+    }
+    let first = needle[0];
+    let mut from = 0;
+    while let Some(pos) = memchr::memchr(first, &hay[from..]) {
+        let start = from + pos;
+        if start + needle.len() > hay.len() {
+            return false;
+        }
+        if &hay[start..start + needle.len()] == needle {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,5 +504,36 @@ mod tests {
         // reconstruct_path on a tombstoned idx must panic per contract; we instead
         // assert dir_map cleanup as the observable removal signal here.
         assert_eq!(idx.dir_idx(Path::new("/doomed")), None);
+    }
+
+    #[test]
+    fn substr_case_insensitive_matches_anywhere() {
+        // name stored NFC; query NFC.
+        assert!(substr_match("ReadMe.txt", "readme", false));
+        assert!(substr_match("ReadMe.txt", "ME.T", false));
+        assert!(substr_match("ReadMe.txt", "", false)); // empty query matches all
+        assert!(!substr_match("ReadMe.txt", "zzz", false));
+    }
+
+    #[test]
+    fn substr_case_sensitive_respects_case() {
+        assert!(substr_match("ReadMe.txt", "Me", true));
+        assert!(!substr_match("ReadMe.txt", "me", true));
+    }
+
+    #[test]
+    fn substr_matches_across_nfc_nfd_query() {
+        // name stored as NFC "café"; query typed as NFD "cafe\u{0301}" must match.
+        let name_nfc = "caf\u{00e9}";
+        let nfd_query = "cafe\u{0301}";
+        // search() will normalize the query first; emulate that here.
+        let q = nfc_lower(nfd_query);
+        assert!(substr_match(name_nfc, &q, false));
+    }
+
+    #[test]
+    fn nfc_lower_normalizes_and_lowercases() {
+        assert_eq!(nfc_lower("CAFE\u{0301}"), "caf\u{00e9}");
+        assert_eq!(nfc_only("CAFE\u{0301}"), "CAF\u{00c9}");
     }
 }
