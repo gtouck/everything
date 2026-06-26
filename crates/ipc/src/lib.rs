@@ -22,11 +22,19 @@ pub struct Request {
     pub limit:          usize,
 }
 
-/// Streamed response batch: daemon -> cli. `done == true` marks the final
-/// batch (which may itself carry zero paths).
+/// 单条命中结果：daemon -> cli/app。path 已 NFC 归一。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileItem {
+    pub path:   String,
+    pub size:   u64,
+    pub mtime:  i64,  // Unix 秒
+    pub is_dir: bool,
+}
+
+/// 流式响应批：daemon -> cli/app。done == true 标记最后一批（可为空）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Response {
-    pub paths: Vec<String>,
+pub struct SearchResponse {
+    pub items: Vec<FileItem>,
     pub done:  bool,
 }
 
@@ -102,17 +110,22 @@ mod tests {
         use std::io::Cursor;
 
         let batches = vec![
-            Response {
-                paths: vec!["/a".to_string(), "/b".to_string()],
+            SearchResponse {
+                items: vec![
+                    FileItem { path: "/a".to_string(), size: 0, mtime: 0, is_dir: false },
+                    FileItem { path: "/b".to_string(), size: 0, mtime: 0, is_dir: false },
+                ],
                 done: false,
             },
-            Response {
-                paths: vec!["/c".to_string()],
+            SearchResponse {
+                items: vec![
+                    FileItem { path: "/c".to_string(), size: 0, mtime: 0, is_dir: false },
+                ],
                 done: false,
             },
-            // Final batch may carry zero paths but must set done = true.
-            Response {
-                paths: vec![],
+            // Final batch may carry zero items but must set done = true.
+            SearchResponse {
+                items: vec![],
                 done: true,
             },
         ];
@@ -123,9 +136,9 @@ mod tests {
         }
 
         let mut cursor = Cursor::new(buf);
-        let mut got: Vec<Response> = Vec::new();
+        let mut got: Vec<SearchResponse> = Vec::new();
         loop {
-            let r: Response = read_msg(&mut cursor).expect("read_msg batch");
+            let r: SearchResponse = read_msg(&mut cursor).expect("read_msg batch");
             let is_done = r.done;
             got.push(r);
             if is_done {
@@ -134,11 +147,14 @@ mod tests {
         }
 
         assert_eq!(got.len(), 3);
-        assert_eq!(got[0].paths, vec!["/a".to_string(), "/b".to_string()]);
+        assert_eq!(got[0].items.len(), 2);
+        assert_eq!(got[0].items[0].path, "/a");
+        assert_eq!(got[0].items[1].path, "/b");
         assert_eq!(got[0].done, false);
-        assert_eq!(got[1].paths, vec!["/c".to_string()]);
+        assert_eq!(got[1].items.len(), 1);
+        assert_eq!(got[1].items[0].path, "/c");
         assert_eq!(got[1].done, false);
-        assert_eq!(got[2].paths, Vec::<String>::new());
+        assert_eq!(got[2].items, Vec::<FileItem>::new());
         assert_eq!(got[2].done, true);
     }
 
@@ -171,14 +187,19 @@ mod tests {
         assert_eq!(req_back.case_sensitive, req.case_sensitive);
         assert_eq!(req_back.limit, req.limit);
 
-        let resp = Response {
-            paths: vec!["/Users/me/a.txt".to_string(), "/tmp/b".to_string()],
+        let resp = SearchResponse {
+            items: vec![
+                FileItem { path: "/Users/me/a.txt".to_string(), size: 100, mtime: 1000, is_dir: false },
+                FileItem { path: "/tmp/b".to_string(), size: 200, mtime: 2000, is_dir: true },
+            ],
             done: false,
         };
-        let resp_json = serde_json::to_string(&resp).expect("serialize Response");
-        let resp_back: Response =
-            serde_json::from_str(&resp_json).expect("deserialize Response");
-        assert_eq!(resp_back.paths, resp.paths);
+        let resp_json = serde_json::to_string(&resp).expect("serialize SearchResponse");
+        let resp_back: SearchResponse =
+            serde_json::from_str(&resp_json).expect("deserialize SearchResponse");
+        assert_eq!(resp_back.items.len(), resp.items.len());
+        assert_eq!(resp_back.items[0].path, resp.items[0].path);
+        assert_eq!(resp_back.items[1].path, resp.items[1].path);
         assert_eq!(resp_back.done, resp.done);
     }
 
@@ -248,7 +269,7 @@ mod tests {
         frame.extend_from_slice(&100u32.to_be_bytes());
         frame.extend_from_slice(b"abc");
         let mut cursor = Cursor::new(frame);
-        let result: io::Result<Response> = read_msg(&mut cursor);
+        let result: io::Result<SearchResponse> = read_msg(&mut cursor);
         let err = result.expect_err("truncated body must error");
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
@@ -261,8 +282,35 @@ mod tests {
         frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
         frame.extend_from_slice(body);
         let mut cursor = Cursor::new(frame);
-        let result: io::Result<Response> = read_msg(&mut cursor);
+        let result: io::Result<SearchResponse> = read_msg(&mut cursor);
         let err = result.expect_err("malformed JSON must error");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+#[cfg(test)]
+mod search_response_tests {
+    use super::*;
+
+    #[test]
+    fn search_response_roundtrips_through_frame() {
+        let resp = SearchResponse {
+            items: vec![
+                FileItem { path: "/a/b.txt".into(), size: 12, mtime: 100, is_dir: false },
+                FileItem { path: "/a".into(), size: 0, mtime: 50, is_dir: true },
+            ],
+            done: true,
+        };
+        let mut buf: Vec<u8> = Vec::new();
+        write_msg(&mut buf, &resp).unwrap();
+        let mut cur = std::io::Cursor::new(buf);
+        let back: SearchResponse = read_msg(&mut cur).unwrap();
+        assert_eq!(back.items.len(), 2);
+        assert_eq!(back.items[0].path, "/a/b.txt");
+        assert_eq!(back.items[0].size, 12);
+        assert_eq!(back.items[0].mtime, 100);
+        assert!(!back.items[0].is_dir);
+        assert!(back.items[1].is_dir);
+        assert!(back.done);
     }
 }
