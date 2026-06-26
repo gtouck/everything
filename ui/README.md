@@ -11,6 +11,17 @@ swift run MacEverythingChecks    # 跑自检（进程内 FakeDaemon / StubClient
 swift run MacEverythingUI        # 启动搜索窗口（需 daemon 已在跑）
 ```
 
+## 打包 .app
+
+打包出后台应用 `.app` 包（LSUIElement=true，即无 Dock 图标）：
+
+```bash
+cd ui
+bash scripts/make-app.sh
+```
+
+脚本将 release 二进制与 `Info.plist` 打包到 `build/MacEverythingUI.app`，可直接分发或装入 `/Applications`。
+
 ## 运行前提
 
 先在另一个终端启动守护进程：
