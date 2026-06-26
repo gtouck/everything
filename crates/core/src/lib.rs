@@ -323,6 +323,13 @@ impl Index {
         out
     }
 
+    /// Count of live (non-tombstoned) entries.
+    /// This is the number of indexed items visible to callers: files + dirs,
+    /// excluding any entries removed via `remove_subtree`.
+    pub fn live_count(&self) -> usize {
+        self.tombstoned.iter().filter(|&&t| !t).count()
+    }
+
     /// Export the directory map as an owned Vec of (reconstructed-path, idx)
     /// pairs. Order is unspecified; persist::save sorts it for byte stability.
     pub fn dir_map_pairs(&self) -> Vec<(std::path::PathBuf, u32)> {
@@ -855,6 +862,23 @@ mod tests {
         // 至少有一个目录、一个文件，dir flag 正确。
         assert!(hits.iter().any(|h| h.is_dir));
         assert!(hits.iter().any(|h| !h.is_dir));
+    }
+
+    #[test]
+    fn live_count_excludes_tombstoned() {
+        let mut idx = Index::new();
+        let root = idx.add_entry(None, "", true, 0, 0);          // /
+        let a = idx.add_entry(Some(root), "a", true, 0, 0);      // /a (dir)
+        idx.add_entry(Some(a), "f1.txt", false, 0, 0);           // /a/f1.txt
+        idx.add_entry(Some(a), "f2.txt", false, 0, 0);           // /a/f2.txt
+        idx.add_entry(Some(root), "keep.txt", false, 0, 0);      // /keep.txt
+
+        // 5 entries, all live.
+        assert_eq!(idx.live_count(), 5);
+
+        // Remove subtree rooted at /a (a + f1.txt + f2.txt): 3 tombstoned.
+        idx.remove_subtree(a);
+        assert_eq!(idx.live_count(), 2); // root + keep.txt
     }
 
     #[test]

@@ -1,21 +1,29 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::Config;
 use crate::{index_build, server, SAVE_INTERVAL};
 
-/// Shared persistence state: a dirty flag plus the latest watcher event id.
+/// Shared persistence state: a dirty flag plus the latest watcher event id,
+/// and the Unix-second timestamp of the last index mutation.
 /// Cloned across the watcher callback, the periodic timer thread, and the
 /// shutdown handler. All fields are atomics behind `Arc`, so it is `Send +
 /// Sync` and cheap to clone.
 #[derive(Clone)]
 pub struct SaveState {
     dirty: Arc<AtomicBool>,
-    last_event_id: Arc<AtomicU64>,
+    /// Exposed as a public Arc so the server accept loop can read it without
+    /// going through `SaveState` (avoids passing the whole SaveState into the
+    /// server layer, which has no need for persistence methods).
+    pub last_event_id: Arc<AtomicU64>,
+    /// Unix seconds of the most recent watcher-triggered index change.
+    /// Zero means "never modified since daemon start". Exposed for the server
+    /// accept loop, same rationale as `last_event_id`.
+    pub last_modified: Arc<AtomicI64>,
 }
 
 impl SaveState {
@@ -24,11 +32,20 @@ impl SaveState {
         SaveState {
             dirty: Arc::new(AtomicBool::new(false)),
             last_event_id: Arc::new(AtomicU64::new(last_event_id)),
+            last_modified: Arc::new(AtomicI64::new(0)),
         }
     }
 
-    /// Mark the index as having unsaved changes.
+    /// Mark the index as having unsaved changes, and record the current
+    /// wall-clock time (Unix seconds) as `last_modified`.
     pub fn mark_dirty(&self) {
+        // Record the current time before setting the dirty flag so a concurrent
+        // reader of last_modified never sees dirty=true but last_modified=0.
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        self.last_modified.store(now_secs, Ordering::SeqCst);
         self.dirty.store(true, Ordering::SeqCst);
     }
 
@@ -242,7 +259,10 @@ pub fn run(config: Config) -> ! {
             std::process::exit(1);
         }
     };
-    if let Err(e) = server::accept_loop(listener, index) {
+    // Clone the shared Arcs so the accept loop can read them for Status responses.
+    let server_event_id = save_state.last_event_id.clone();
+    let server_last_modified = save_state.last_modified.clone();
+    if let Err(e) = server::accept_loop(listener, index, server_event_id, server_last_modified) {
         eprintln!("daemon: accept loop ended: {e}");
     }
     // accept_loop only returns on a fatal listener error; treat as exit.
