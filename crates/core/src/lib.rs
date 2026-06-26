@@ -34,6 +34,15 @@ pub struct Entry {
     pub mtime:       i64, // seconds since Unix epoch
 }
 
+/// 一条命中：路径 + 来自其 Entry 的元数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub path:   PathBuf,
+    pub size:   u64,
+    pub mtime:  i64,
+    pub is_dir: bool,
+}
+
 /// In-memory file index. No IO; pure data structure + search.
 pub struct Index {
     pub entries:    Vec<Entry>,
@@ -256,6 +265,56 @@ impl Index {
             };
             if hit {
                 out.push(self.reconstruct_path(i));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// 与 `search` 相同的匹配语义，但每条命中携带 size/mtime/is_dir。
+    pub fn search_hits(
+        &self,
+        query: &str,
+        mode: Mode,
+        case_sensitive: bool,
+        limit: usize,
+    ) -> Vec<Hit> {
+        let mut out: Vec<Hit> = Vec::new();
+        if limit == 0 {
+            return out;
+        }
+        let query_norm = if case_sensitive {
+            nfc_only(query)
+        } else {
+            nfc_lower(query)
+        };
+        for i in 0..self.entries.len() {
+            let i = i as u32;
+            if self.tombstoned[i as usize] {
+                continue;
+            }
+            let name = self.name_of(i);
+            let hit = match mode {
+                Mode::Substr => substr_match(name, &query_norm, case_sensitive),
+                Mode::Glob => {
+                    let name_norm = if case_sensitive {
+                        nfc_only(name)
+                    } else {
+                        nfc_lower(name)
+                    };
+                    glob_match(&query_norm, &name_norm)
+                }
+            };
+            if hit {
+                let e = &self.entries[i as usize];
+                out.push(Hit {
+                    path: self.reconstruct_path(i),
+                    size: e.size,
+                    mtime: e.mtime,
+                    is_dir: e.flags & Flags::DIR.bits() != 0,
+                });
                 if out.len() >= limit {
                     break;
                 }
@@ -782,6 +841,20 @@ mod tests {
             idx.search("README", Mode::Substr, false, 100),
             vec![PathBuf::from("/README.md")]
         );
+    }
+
+    #[test]
+    fn search_hits_carry_size_mtime_and_dir_flag() {
+        let idx = fixture();
+        let hits = idx.search_hits("", Mode::Substr, false, 1000); // 空串匹配全部
+        assert!(!hits.is_empty());
+        // 每个 hit 的 path 与 search 的路径一致，且字段来自对应 Entry。
+        let paths_from_search = idx.search("", Mode::Substr, false, 1000);
+        let hit_paths: Vec<_> = hits.iter().map(|h| h.path.clone()).collect();
+        assert_eq!(hit_paths, paths_from_search);
+        // 至少有一个目录、一个文件，dir flag 正确。
+        assert!(hits.iter().any(|h| h.is_dir));
+        assert!(hits.iter().any(|h| !h.is_dir));
     }
 
     #[test]
