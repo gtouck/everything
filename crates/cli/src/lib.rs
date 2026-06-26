@@ -61,7 +61,7 @@ pub fn args_from_raw(raw: RawCli) -> Args {
 /// Build the wire request from parsed args. `Mode` is `Copy`; the query is
 /// cloned because `ipc::Request` owns its `String`.
 pub fn request_from_args(args: &Args) -> ipc::Request {
-    ipc::Request {
+    ipc::Request::Search {
         query: args.query.clone(),
         mode: args.mode,
         case_sensitive: args.case_sensitive,
@@ -246,10 +246,15 @@ mod request_mapping_tests {
             limit: 42,
         };
         let req = request_from_args(&args);
-        assert_eq!(req.query, "report");
-        assert_eq!(req.mode, Mode::Glob);
-        assert!(req.case_sensitive);
-        assert_eq!(req.limit, 42);
+        match req {
+            ipc::Request::Search { query, mode, case_sensitive, limit } => {
+                assert_eq!(query, "report");
+                assert_eq!(mode, Mode::Glob);
+                assert!(case_sensitive);
+                assert_eq!(limit, 42);
+            }
+            _ => panic!("expected Request::Search variant"),
+        }
     }
 
     #[test]
@@ -261,7 +266,16 @@ mod request_mapping_tests {
             case_sensitive: false,
             limit: 1000,
         };
-        let _req = request_from_args(&args);
+        let req = request_from_args(&args);
+        match req {
+            ipc::Request::Search { query, mode, case_sensitive, limit } => {
+                assert_eq!(query, "x");
+                assert_eq!(mode, Mode::Substr);
+                assert!(!case_sensitive);
+                assert_eq!(limit, 1000);
+            }
+            _ => panic!("expected Request::Search variant"),
+        }
         assert_eq!(args.query, "x"); // args not moved
     }
 }

@@ -73,10 +73,15 @@ fn streams_all_paths_until_done() {
     assert_eq!(printed, "/a/one.txt\n/a/two.txt\n/a/three.txt\n");
 
     let received = server.join().expect("server thread");
-    assert_eq!(received.query, "txt");
-    assert_eq!(received.mode, Mode::Substr);
-    assert!(!received.case_sensitive);
-    assert_eq!(received.limit, 1000);
+    match received {
+        ipc::Request::Search { query, mode, case_sensitive, limit } => {
+            assert_eq!(query, "txt");
+            assert_eq!(mode, Mode::Substr);
+            assert!(!case_sensitive);
+            assert_eq!(limit, 1000);
+        }
+        _ => panic!("expected Request::Search variant"),
+    }
 }
 
 #[test]
@@ -96,5 +101,10 @@ fn empty_done_batch_prints_nothing() {
     assert!(out.is_empty(), "expected no output for zero results");
 
     let received = server.join().expect("server thread");
-    assert_eq!(received.query, "zzz-no-match");
+    match received {
+        ipc::Request::Search { query, .. } => {
+            assert_eq!(query, "zzz-no-match");
+        }
+        _ => panic!("expected Request::Search variant"),
+    }
 }
