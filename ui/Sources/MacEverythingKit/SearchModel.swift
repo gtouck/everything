@@ -10,16 +10,31 @@ public final class SearchModel {
     public var results: [FileItem] = []
     public var daemonDown: Bool = false
 
+    // 过滤与排序属性
+    public var scope: Scope = .everywhere
+    public var kindFilter: Kind = .all
+    public var sortOrder: SortOrder = .name
+
+    /// 依次 scope→kind→sort 过滤排序的最终结果
+    public var filteredResults: [FileItem] {
+        let scoped = results.filter { ScopePrefix.matches($0, scope, home: home) }
+        let kinded = scoped.filter { KindClassifier.matches($0, kindFilter) }
+        return SortComparator.sorted(kinded, by: sortOrder)
+    }
+
     private let client: any FileQuerying
     private let debounceMs: Int
+    private let home: String
     private let limit = 1000
     private var task: Task<Void, Never>?
     private var currentToken: CancellationToken?
 
     public init(client: any FileQuerying = DaemonClient(socketPath: DaemonClient.defaultSocketPath()),
-                debounceMs: Int = 150) {
+                debounceMs: Int = 150,
+                home: String = FileManager.default.homeDirectoryForCurrentUser.path) {
         self.client = client
         self.debounceMs = debounceMs
+        self.home = home
     }
 
     /// 等待当前在途查询完成（自检与视图均可用）。

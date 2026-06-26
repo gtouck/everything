@@ -14,6 +14,11 @@ final class StubClient: FileQuerying, @unchecked Sendable {
         self.statusResult = statusResult
     }
 
+    /// 便捷初始化：所有结果放一个 batch
+    convenience init(items: [FileItem]) {
+        self.init(batches: [items])
+    }
+
     func query(_ req: SearchRequest, isCancelled: () -> Bool, onBatch: ([FileItem]) -> Void) throws {
         if let error { throw error }
         for b in batches {
