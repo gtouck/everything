@@ -3,7 +3,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, RwLock};
 use std::thread;
 
-use ipc::{Mode, Request, Response};
+use ipc::{Mode, Request, SearchResponse};
 
 /// A two-buffer fake stream: reads consume `inbound`, writes append `outbound`.
 struct DuplexBuf {
@@ -58,8 +58,8 @@ fn serve_request_streams_matching_paths_and_final_done() {
     let mut out = Cursor::new(stream.outbound);
     let mut all_paths = Vec::new();
     loop {
-        let resp: Response = ipc::read_msg(&mut out).unwrap();
-        all_paths.extend(resp.paths);
+        let resp: SearchResponse = ipc::read_msg(&mut out).unwrap();
+        all_paths.extend(resp.items.iter().map(|item| item.path.clone()));
         if resp.done {
             break;
         }
@@ -103,9 +103,9 @@ fn serve_request_batches_large_result_sets() {
     let mut batches = 0usize;
     let mut total = 0usize;
     loop {
-        let resp: Response = ipc::read_msg(&mut out).unwrap();
-        assert!(resp.paths.len() <= daemon::BATCH_SIZE);
-        total += resp.paths.len();
+        let resp: SearchResponse = ipc::read_msg(&mut out).unwrap();
+        assert!(resp.items.len() <= daemon::BATCH_SIZE);
+        total += resp.items.len();
         batches += 1;
         if resp.done {
             break;
@@ -133,8 +133,8 @@ fn serve_request_emits_single_done_batch_for_no_matches() {
     daemon::server::serve_request(&mut stream, &index).unwrap();
 
     let mut out = Cursor::new(stream.outbound);
-    let resp: Response = ipc::read_msg(&mut out).unwrap();
-    assert!(resp.paths.is_empty());
+    let resp: SearchResponse = ipc::read_msg(&mut out).unwrap();
+    assert!(resp.items.is_empty());
     assert!(resp.done);
     // No further frames.
     assert_eq!(out.position() as usize, out.get_ref().len());
@@ -165,8 +165,8 @@ fn accept_loop_serves_a_client_over_a_real_socket() {
 
     let mut all = Vec::new();
     loop {
-        let resp: Response = ipc::read_msg(&mut client).unwrap();
-        all.extend(resp.paths);
+        let resp: SearchResponse = ipc::read_msg(&mut client).unwrap();
+        all.extend(resp.items.iter().map(|item| item.path.clone()));
         if resp.done {
             break;
         }
