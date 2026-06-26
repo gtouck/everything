@@ -101,18 +101,38 @@ fn serve_request_batches_large_result_sets() {
 
     let mut out = Cursor::new(stream.outbound);
     let mut batches = 0usize;
-    let mut total = 0usize;
+    let mut all_paths = Vec::new();
     loop {
         let resp: SearchResponse = ipc::read_msg(&mut out).unwrap();
         assert!(resp.items.len() <= daemon::BATCH_SIZE);
-        total += resp.items.len();
+        let is_done = resp.done;
+        // Contract: only the final batch carries done. A non-final batch must
+        // report done == false and be a full BATCH_SIZE batch.
+        if !is_done {
+            assert_eq!(
+                resp.items.len(),
+                daemon::BATCH_SIZE,
+                "non-final batch must be a full BATCH_SIZE batch"
+            );
+        }
+        all_paths.extend(resp.items.iter().map(|item| item.path.clone()));
         batches += 1;
-        if resp.done {
+        if is_done {
             break;
         }
     }
-    assert_eq!(total, n, "every match must be streamed exactly once");
+    assert_eq!(all_paths.len(), n, "every match must be streamed exactly once");
     assert!(batches >= 2, "result larger than one batch must span >= 2 batches");
+    // Verify the actual path content survives, not just the count: every
+    // generated match-<i>.txt name must appear exactly once across all batches.
+    for i in 0..n {
+        let name = format!("match-{i}.txt");
+        assert_eq!(
+            all_paths.iter().filter(|p| p.ends_with(&name)).count(),
+            1,
+            "expected exactly one streamed path ending in {name}"
+        );
+    }
 }
 
 #[test]
