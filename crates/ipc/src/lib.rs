@@ -369,4 +369,13 @@ mod request_enum_tests {
         assert_eq!(back.last_event_id, 99);
         assert_eq!(back.last_modified, 1700);
     }
+
+    #[test]
+    fn request_wire_format_is_externally_tagged() {
+        assert_eq!(serde_json::to_string(&Request::Status).unwrap(), "\"Status\"");
+        let s = serde_json::to_string(&Request::Search {
+            query: "x".into(), mode: Mode::Substr, case_sensitive: false, limit: 10,
+        }).unwrap();
+        assert!(s.starts_with("{\"Search\":{"), "Search must be externally tagged: {s}");
+    }
 }
