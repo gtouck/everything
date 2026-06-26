@@ -29,7 +29,7 @@ fn connection_refused_returns_err() {
 /// request the client sent so the test can assert the wire shape.
 fn serve_once(
     socket_path: PathBuf,
-    batches: Vec<ipc::Response>,
+    batches: Vec<ipc::SearchResponse>,
 ) -> thread::JoinHandle<ipc::Request> {
     let listener = UnixListener::bind(&socket_path).expect("bind stub socket");
     thread::spawn(move || {
@@ -48,12 +48,17 @@ fn streams_all_paths_until_done() {
     let socket_path = dir.path().join("mac-everything.sock");
 
     let batches = vec![
-        ipc::Response {
-            paths: vec!["/a/one.txt".to_string(), "/a/two.txt".to_string()],
+        ipc::SearchResponse {
+            items: vec![
+                ipc::FileItem { path: "/a/one.txt".to_string(), size: 0, mtime: 0, is_dir: false },
+                ipc::FileItem { path: "/a/two.txt".to_string(), size: 0, mtime: 0, is_dir: false },
+            ],
             done: false,
         },
-        ipc::Response {
-            paths: vec!["/a/three.txt".to_string()],
+        ipc::SearchResponse {
+            items: vec![
+                ipc::FileItem { path: "/a/three.txt".to_string(), size: 0, mtime: 0, is_dir: false },
+            ],
             done: true,
         },
     ];
@@ -79,8 +84,8 @@ fn empty_done_batch_prints_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket_path = dir.path().join("mac-everything.sock");
 
-    let batches = vec![ipc::Response {
-        paths: vec![],
+    let batches = vec![ipc::SearchResponse {
+        items: vec![],
         done: true,
     }];
     let server = serve_once(socket_path.clone(), batches);

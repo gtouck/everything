@@ -94,9 +94,9 @@ pub fn run_with_writer<W: Write>(
     ipc::write_msg(&mut stream, &request)?;
 
     loop {
-        let batch: ipc::Response = ipc::read_msg(&mut stream)?;
-        for path in &batch.paths {
-            writeln!(out, "{}", path)?;
+        let batch: ipc::SearchResponse = ipc::read_msg(&mut stream)?;
+        for item in &batch.items {
+            writeln!(out, "{}", item.path)?;
         }
         if batch.done {
             break;
