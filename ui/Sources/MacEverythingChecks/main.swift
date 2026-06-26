@@ -6,5 +6,6 @@ let h = Harness()
 runWireChecks(h)
 runDaemonClientChecks(h)
 await runSearchModelChecks(h)
+await runStatusModelChecks(h)
 
 h.finish()

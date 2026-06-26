@@ -48,12 +48,61 @@ public enum DaemonError: Error, Equatable, Sendable {
     case closed       // 读流中途 EOF
 }
 
+/// 与 Rust `ipc::Request` 外部标签编码对齐。
+/// - `.search(r)` 编码为 `{"Search":{...SearchRequest 字段...}}`
+/// - `.status`    编码为字符串 `"Status"`（单元变体，Rust serde 默认）
+public enum WireRequest: Encodable {
+    case search(SearchRequest)
+    case status
+
+    public func encode(to encoder: Encoder) throws {
+        switch self {
+        case .search(let r):
+            var c = encoder.container(keyedBy: DynamicKey.self)
+            try c.encode(r, forKey: DynamicKey("Search"))
+        case .status:
+            var s = encoder.singleValueContainer()
+            try s.encode("Status")
+        }
+    }
+
+    struct DynamicKey: CodingKey {
+        var stringValue: String
+        init(_ s: String) { stringValue = s }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        var intValue: Int? { nil }
+        init?(intValue: Int) { nil }
+    }
+}
+
+/// Rust daemon 状态响应。JSON key 为 snake_case，映射到 camelCase 属性。
+public struct StatusResponse: Decodable, Sendable {
+    public let itemCount: UInt64
+    public let lastEventId: UInt64
+    public let lastModified: Int64
+
+    public init(itemCount: UInt64, lastEventId: UInt64, lastModified: Int64) {
+        self.itemCount = itemCount
+        self.lastEventId = lastEventId
+        self.lastModified = lastModified
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case itemCount = "item_count"
+        case lastEventId = "last_event_id"
+        case lastModified = "last_modified"
+    }
+}
+
 /// 查询能力抽象。DaemonClient 是生产实现；自检用 stub。
 public protocol FileQuerying: Sendable {
     /// 阻塞式查询；每读到一批结果回调 onBatch；isCancelled 为 true 时尽快中止。
     func query(_ req: SearchRequest,
                isCancelled: () -> Bool,
                onBatch: ([FileItem]) -> Void) throws
+
+    /// 查询 daemon 状态（索引条目数、最后事件、最后修改时间戳）。连接失败抛 DaemonError.notRunning。
+    func status() throws -> StatusResponse
 }
 
 /// 跨线程取消信号。Task 取消不会自动停止后台阻塞 IO，故用显式令牌轮询。

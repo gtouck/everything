@@ -25,6 +25,34 @@ func runWireChecks(_ h: Harness) {
     h.check(t.isCancelled == true, "token flips after cancel")
 
     checkFileItemDecodesSnakeCaseIsDir(h)
+    checkWireRequestExternallyTagged(h)
+    checkStatusResponseDecodes(h)
+}
+
+/// WireRequest.search 必须编码为含 "Search" key 的字典（外部标签）。
+@MainActor
+func checkWireRequestExternallyTagged(_ h: Harness) {
+    let req = SearchRequest(query: "x", mode: "Substr", case_sensitive: false, limit: 10)
+    let data = try! JSONEncoder().encode(WireRequest.search(req))
+    let obj = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+    h.check(obj["Search"] != nil, "WireRequest.search encodes externally tagged with 'Search' key")
+    let inner = obj["Search"] as? [String: Any]
+    h.check(inner?["query"] as? String == "x", "WireRequest.search inner query field")
+
+    // WireRequest.status 必须编码为字符串 "Status"（单值容器，非字典）
+    let statusData = try! JSONEncoder().encode(WireRequest.status)
+    let statusVal = try! JSONSerialization.jsonObject(with: statusData, options: .fragmentsAllowed)
+    h.check(statusVal as? String == "Status", "WireRequest.status encodes as string 'Status'")
+}
+
+/// StatusResponse 能从 snake_case JSON 正确解码到 camelCase 属性。
+@MainActor
+func checkStatusResponseDecodes(_ h: Harness) {
+    let json = #"{"item_count":1234,"last_event_id":9,"last_modified":1700}"#.data(using: .utf8)!
+    let s = try! JSONDecoder().decode(StatusResponse.self, from: json)
+    h.check(s.itemCount == 1234, "StatusResponse itemCount decodes")
+    h.check(s.lastEventId == 9, "StatusResponse lastEventId decodes")
+    h.check(s.lastModified == 1700, "StatusResponse lastModified decodes")
 }
 
 @MainActor
