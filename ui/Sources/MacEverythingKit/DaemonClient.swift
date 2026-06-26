@@ -9,7 +9,7 @@ public final class DaemonClient: FileQuerying, Sendable {
 
     public func query(_ req: SearchRequest,
                       isCancelled: () -> Bool,
-                      onBatch: ([String]) -> Void) throws {
+                      onBatch: ([FileItem]) -> Void) throws {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw DaemonError.io }
         defer { close(fd) }
@@ -51,7 +51,7 @@ public final class DaemonClient: FileQuerying, Sendable {
             let n = lenData.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.bigEndian
             let payload = try readExact(fd, Int(n))
             let resp = try JSONDecoder().decode(SearchResponse.self, from: payload)
-            if !resp.paths.isEmpty { onBatch(resp.paths) }
+            if !resp.items.isEmpty { onBatch(resp.items) }
             if resp.done { break }
         }
     }

@@ -8,10 +8,10 @@ func runDaemonClientChecks(_ h: Harness) {
         let fake = try FakeDaemon(batches: [["/a", "/b"], ["/c"], []])
         defer { fake.stop() }
         let client = DaemonClient(socketPath: fake.path)
-        var got: [String] = []
+        var got: [FileItem] = []
         try client.query(SearchRequest(query: "x", mode: "Substr", case_sensitive: false, limit: 100),
                          isCancelled: { false }) { got.append(contentsOf: $0) }
-        h.check(got == ["/a", "/b", "/c"], "streams all batches in order")
+        h.check(got.map(\.path) == ["/a", "/b", "/c"], "streams all batches in order")
     } catch {
         h.check(false, "happy-path threw: \(error)")
     }
@@ -48,7 +48,7 @@ func runDaemonClientChecks(_ h: Harness) {
         let fake = try FakeDaemon(batches: [["/a"], ["/b"], []])
         defer { fake.stop() }
         let client = DaemonClient(socketPath: fake.path)
-        var got: [String] = []
+        var got: [FileItem] = []
         try client.query(SearchRequest(query: "x", mode: "Substr", case_sensitive: false, limit: 10),
                          isCancelled: { true }) { got.append(contentsOf: $0) }
         h.check(got.isEmpty, "cancelled before read -> no batches")

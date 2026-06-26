@@ -28,12 +28,12 @@ struct SearchView: View {
             } else if model.results.isEmpty {
                 ContentUnavailableView("无结果", systemImage: "doc.text.magnifyingglass")
             } else {
-                List(model.results, id: \.self) { path in
-                    Text(path)
+                List(model.results) { item in
+                    Text(item.path)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .contentShape(Rectangle())
-                        .onTapGesture(count: 2) { revealInFinder(path) }
+                        .onTapGesture(count: 2) { revealInFinder(item.path) }
                 }
                 .listStyle(.inset)
             }

@@ -18,15 +18,26 @@ func runWireChecks(_ h: Harness) {
     h.check(globObj["mode"] as? String == "Glob", "mode is bare string Glob")
     h.check(globObj["case_sensitive"] as? Bool == true, "case_sensitive true encodes")
 
-    // 响应解码
-    let json = #"{"paths":["/a/b.txt","/c/d"],"done":true}"#.data(using: .utf8)!
-    let resp = try! JSONDecoder().decode(SearchResponse.self, from: json)
-    h.check(resp.paths == ["/a/b.txt", "/c/d"], "response decodes paths")
-    h.check(resp.done == true, "response decodes done")
-
     // 取消令牌
     let t = CancellationToken()
     h.check(t.isCancelled == false, "token starts uncancelled")
     t.cancel()
     h.check(t.isCancelled == true, "token flips after cancel")
+
+    checkFileItemDecodesSnakeCaseIsDir(h)
+}
+
+@MainActor
+func checkFileItemDecodesSnakeCaseIsDir(_ h: Harness) {
+    let json = """
+    {"items":[{"path":"/a/b.txt","size":12,"mtime":100,"is_dir":false},
+              {"path":"/a","size":0,"mtime":50,"is_dir":true}],"done":true}
+    """.data(using: .utf8)!
+    let resp = try! JSONDecoder().decode(SearchResponse.self, from: json)
+    h.check(resp.items.count == 2, "items count")
+    h.check(resp.items[0].path == "/a/b.txt", "path")
+    h.check(resp.items[0].size == 12, "size")
+    h.check(resp.items[0].isDir == false, "isDir false")
+    h.check(resp.items[1].isDir == true, "isDir true")
+    h.check(resp.done == true, "done")
 }

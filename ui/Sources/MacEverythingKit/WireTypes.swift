@@ -15,9 +15,30 @@ public struct SearchRequest: Encodable, Sendable {
     }
 }
 
-/// 一批响应。服务端可分多批，读到 done=true 为止。
+/// 一条命中。JSON key `is_dir` 映射到 isDir。
+public struct FileItem: Decodable, Sendable, Identifiable, Hashable {
+    public let path: String
+    public let size: UInt64
+    public let mtime: Int64
+    public let isDir: Bool
+    public var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case path, size, mtime
+        case isDir = "is_dir"
+    }
+
+    public init(path: String, size: UInt64, mtime: Int64, isDir: Bool) {
+        self.path = path
+        self.size = size
+        self.mtime = mtime
+        self.isDir = isDir
+    }
+}
+
+/// 一批响应。读到 done == true 为止。
 public struct SearchResponse: Decodable, Sendable {
-    public let paths: [String]
+    public let items: [FileItem]
     public let done: Bool
 }
 
@@ -32,7 +53,7 @@ public protocol FileQuerying: Sendable {
     /// 阻塞式查询；每读到一批结果回调 onBatch；isCancelled 为 true 时尽快中止。
     func query(_ req: SearchRequest,
                isCancelled: () -> Bool,
-               onBatch: ([String]) -> Void) throws
+               onBatch: ([FileItem]) -> Void) throws
 }
 
 /// 跨线程取消信号。Task 取消不会自动停止后台阻塞 IO，故用显式令牌轮询。

@@ -43,7 +43,17 @@ final class FakeDaemon {
         unlink(path)
     }
 
-    private struct WireResponse: Encodable { let paths: [String]; let done: Bool }
+    private struct WireFileItem: Encodable {
+        let path: String
+        let size: UInt64
+        let mtime: Int64
+        let is_dir: Bool
+    }
+
+    private struct WireResponse: Encodable {
+        let items: [WireFileItem]
+        let done: Bool
+    }
 
     private static func serve(_ listenFd: Int32, _ batches: [[String]], _ truncate: Bool) {
         let conn = accept(listenFd, nil, nil)
@@ -61,7 +71,8 @@ final class FakeDaemon {
 
         for (i, paths) in batches.enumerated() {
             let done = (i == batches.count - 1)
-            let body = try! JSONEncoder().encode(WireResponse(paths: paths, done: done))
+            let wireItems = paths.map { WireFileItem(path: $0, size: 0, mtime: 0, is_dir: false) }
+            let body = try! JSONEncoder().encode(WireResponse(items: wireItems, done: done))
             var prefix = UInt32(body.count).bigEndian
             let prefixData = withUnsafeBytes(of: &prefix) { Data($0) }
             _ = writeAll(conn, prefixData)

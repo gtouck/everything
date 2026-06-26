@@ -7,7 +7,7 @@ public final class SearchModel {
     public var query: String = "" { didSet { scheduleSearch() } }
     public var isGlob: Bool = false { didSet { scheduleSearch() } }
     public var caseSensitive: Bool = false { didSet { scheduleSearch() } }
-    public var results: [String] = []
+    public var results: [FileItem] = []
     public var daemonDown: Bool = false
 
     private let client: any FileQuerying
@@ -55,8 +55,8 @@ public final class SearchModel {
                                 limit: limit)
         let client = self.client
         // 阻塞式 socket IO 放后台，绝不阻塞主线程
-        let outcome: Result<[String], DaemonError> = await Task.detached(priority: .userInitiated) {
-            var acc: [String] = []
+        let outcome: Result<[FileItem], DaemonError> = await Task.detached(priority: .userInitiated) {
+            var acc: [FileItem] = []
             do {
                 try client.query(req, isCancelled: { token.isCancelled }) { acc.append(contentsOf: $0) }
                 return .success(acc)
@@ -69,8 +69,8 @@ public final class SearchModel {
 
         if token.isCancelled { return }   // 已被更新的查询取代，丢弃结果
         switch outcome {
-        case .success(let paths):
-            results = paths
+        case .success(let items):
+            results = items
             daemonDown = false
         case .failure(let e):
             results = []
