@@ -15,11 +15,17 @@ pub use core::Mode;
 
 /// Query request: daemon <- cli.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Request {
-    pub query:          String,
-    pub mode:           Mode,
-    pub case_sensitive: bool,
-    pub limit:          usize,
+pub enum Request {
+    Search { query: String, mode: Mode, case_sensitive: bool, limit: usize },
+    Status,
+}
+
+/// Status response: daemon -> cli/app.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusResponse {
+    pub item_count:    u64,
+    pub last_event_id: u64,
+    pub last_modified: i64,
 }
 
 /// 单条命中结果：daemon -> cli/app。path 已 NFC 归一。
@@ -81,7 +87,7 @@ mod tests {
     fn write_then_read_single_request_round_trips() {
         use std::io::Cursor;
 
-        let req = Request {
+        let req = Request::Search {
             query: "hello".to_string(),
             mode: Mode::Substr,
             case_sensitive: false,
@@ -99,10 +105,16 @@ mod tests {
 
         let mut cursor = Cursor::new(buf);
         let got: Request = read_msg(&mut cursor).expect("read_msg should succeed");
-        assert_eq!(got.query, req.query);
-        assert_eq!(got.mode, req.mode);
-        assert_eq!(got.case_sensitive, req.case_sensitive);
-        assert_eq!(got.limit, req.limit);
+        match (&got, &req) {
+            (Request::Search { query: gq, mode: gm, case_sensitive: gc, limit: gl },
+             Request::Search { query: rq, mode: rm, case_sensitive: rc, limit: rl }) => {
+                assert_eq!(gq, rq);
+                assert_eq!(gm, rm);
+                assert_eq!(gc, rc);
+                assert_eq!(gl, rl);
+            }
+            _ => panic!("expected Search variant"),
+        }
     }
 
     #[test]
@@ -173,7 +185,7 @@ mod tests {
 
     #[test]
     fn request_and_response_json_round_trip() {
-        let req = Request {
+        let req = Request::Search {
             query: "fö\u{0301}o".to_string(), // arbitrary unicode payload survives JSON
             mode: Mode::Glob,
             case_sensitive: true,
@@ -182,10 +194,16 @@ mod tests {
         let req_json = serde_json::to_string(&req).expect("serialize Request");
         let req_back: Request =
             serde_json::from_str(&req_json).expect("deserialize Request");
-        assert_eq!(req_back.query, req.query);
-        assert_eq!(req_back.mode, req.mode);
-        assert_eq!(req_back.case_sensitive, req.case_sensitive);
-        assert_eq!(req_back.limit, req.limit);
+        match (&req_back, &req) {
+            (Request::Search { query: bq, mode: bm, case_sensitive: bc, limit: bl },
+             Request::Search { query: rq, mode: rm, case_sensitive: rc, limit: rl }) => {
+                assert_eq!(bq, rq);
+                assert_eq!(bm, rm);
+                assert_eq!(bc, rc);
+                assert_eq!(bl, rl);
+            }
+            _ => panic!("expected Search variant"),
+        }
 
         let resp = SearchResponse {
             items: vec![
@@ -232,7 +250,7 @@ mod tests {
 
     #[test]
     fn read_msg_reassembles_one_byte_at_a_time() {
-        let req = Request {
+        let req = Request::Search {
             query: "boundary".to_string(),
             mode: Mode::Glob,
             case_sensitive: true,
@@ -246,10 +264,16 @@ mod tests {
         // then the body to arrive one byte per read.
         let mut reader = ChunkedReader::new(&buf, 1);
         let got: Request = read_msg(&mut reader).expect("read_msg over short reads");
-        assert_eq!(got.query, req.query);
-        assert_eq!(got.mode, req.mode);
-        assert_eq!(got.case_sensitive, req.case_sensitive);
-        assert_eq!(got.limit, req.limit);
+        match (&got, &req) {
+            (Request::Search { query: gq, mode: gm, case_sensitive: gc, limit: gl },
+             Request::Search { query: rq, mode: rm, case_sensitive: rc, limit: rl }) => {
+                assert_eq!(gq, rq);
+                assert_eq!(gm, rm);
+                assert_eq!(gc, rc);
+                assert_eq!(gl, rl);
+            }
+            _ => panic!("expected Search variant"),
+        }
     }
 
     #[test]
@@ -312,5 +336,37 @@ mod search_response_tests {
         assert!(!back.items[0].is_dir);
         assert!(back.items[1].is_dir);
         assert!(back.done);
+    }
+}
+
+#[cfg(test)]
+mod request_enum_tests {
+    use super::*;
+    #[test]
+    fn search_and_status_roundtrip() {
+        for req in [
+            Request::Search { query: "x".into(), mode: Mode::Substr, case_sensitive: false, limit: 10 },
+            Request::Status,
+        ] {
+            let mut buf = Vec::new();
+            write_msg(&mut buf, &req).unwrap();
+            let mut cur = std::io::Cursor::new(buf);
+            let back: Request = read_msg(&mut cur).unwrap();
+            match (&req, &back) {
+                (Request::Status, Request::Status) => {}
+                (Request::Search { query: a, .. }, Request::Search { query: b, .. }) => assert_eq!(a, b),
+                _ => panic!("variant mismatch"),
+            }
+        }
+    }
+    #[test]
+    fn status_response_roundtrips() {
+        let s = StatusResponse { item_count: 1234, last_event_id: 99, last_modified: 1700 };
+        let mut buf = Vec::new(); write_msg(&mut buf, &s).unwrap();
+        let mut cur = std::io::Cursor::new(buf);
+        let back: StatusResponse = read_msg(&mut cur).unwrap();
+        assert_eq!(back.item_count, 1234);
+        assert_eq!(back.last_event_id, 99);
+        assert_eq!(back.last_modified, 1700);
     }
 }
