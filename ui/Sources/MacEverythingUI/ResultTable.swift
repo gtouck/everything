@@ -76,6 +76,13 @@ struct ResultTable: View {
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // monitor 整窗生效：文本编辑控件聚焦时（如工具栏 TextField 的 field editor，
+            // 实为 NSTextView/NSText 子类）不拦截任何键，原样交给系统，
+            // 避免吞掉搜索框里的空格 / ⌘C 选中复制等输入。
+            if let responder = event.window?.firstResponder,
+               responder is NSText || responder is NSTextView {
+                return event
+            }
             guard let item = selectedItem else { return event }
             switch event.keyCode {
             case 36, 76:      // return / keypad enter
