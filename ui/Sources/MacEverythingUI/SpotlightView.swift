@@ -4,17 +4,20 @@ import MacEverythingKit
 
 /// Spotlight 浮窗主视图：搜索行 + 结果列表 + 预览 + 底栏，含键盘导航。
 ///
+/// 状态（查询词/结果/选中项）来自注入的 `SpotlightSession`，故隐藏后再唤起可恢复上次状态。
+///
 /// 键盘语义说明：浮窗里 TextField 始终持有焦点以便随时打字，
 /// 但 ↑↓ 会被聚焦的 TextField 吞掉、↩/esc 也不一定冒泡到外层 `.onKeyPress`。
 /// 因此用 NSEvent **local keyDown monitor** 拦截 ↑↓↩esc（及 ⌘R/⌘C），
 /// 命中则返回 nil 吞掉事件、不命中（普通字符）则放行给 TextField。
 /// 这样既能边打字边用方向键移动选中，语义稳定不依赖 SwiftUI 焦点冒泡。
 struct SpotlightView: View {
-    @State private var model = SearchModel(debounceMs: 40)
-    @State private var selected: Int = 0
+    @Bindable var session: SpotlightSession
     @State private var keyMonitor: Any?
     @FocusState private var focused: Bool
     var onClose: () -> Void
+
+    private var model: SearchModel { session.model }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,11 +37,13 @@ struct SpotlightView: View {
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .tint(Color(hex: 0xbf5af2))
         .onAppear {
-            focused = true
             installKeyMonitor()
+            // 焦点须等窗口成为 key 后再设：onAppear 常早于 panel makeKey，
+            // 故 async 到下一轮 runloop 再置，保证唤起即可打字。
+            DispatchQueue.main.async { focused = true }
         }
         .onDisappear { removeKeyMonitor() }
-        .onChange(of: model.results.count) { selected = 0 }
+        .onChange(of: model.results.count) { session.selected = 0 }
     }
 
     // MARK: 搜索行
@@ -46,7 +51,8 @@ struct SpotlightView: View {
     private var searchRow: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search", text: $model.query)
+            TextField("Search", text: Binding(get: { model.query },
+                                               set: { model.query = $0 }))
                 .textFieldStyle(.plain)
                 .font(.system(size: 22))
                 .focused($focused)
@@ -67,15 +73,17 @@ struct SpotlightView: View {
     private var resultList: some View {
         ScrollViewReader { proxy in
             List(Array(model.results.enumerated()), id: \.offset,
-                 selection: Binding(get: { selected }, set: { selected = $0 ?? 0 })) { i, item in
-                SpotlightRow(item: item, selected: i == selected)
+                 selection: Binding(get: { session.selected },
+                                    set: { session.selected = $0 ?? 0 })) { i, item in
+                SpotlightRow(item: item, selected: i == session.selected)
                     .id(i)
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) { FileActions.open(item) }
-                    .onTapGesture { selected = i }
+                    .onTapGesture { session.selected = i }
             }
             .listStyle(.plain)
-            .onChange(of: selected) { proxy.scrollTo(selected, anchor: .center) }
+            .scrollContentBackground(.hidden)   // 隐藏 List 自带底色，露出玻璃背景
+            .onChange(of: session.selected) { proxy.scrollTo(session.selected, anchor: .center) }
         }
     }
 
@@ -83,8 +91,8 @@ struct SpotlightView: View {
 
     private var preview: some View {
         Group {
-            if model.results.indices.contains(selected) {
-                PreviewPane(item: model.results[selected])
+            if model.results.indices.contains(session.selected) {
+                PreviewPane(item: model.results[session.selected])
             } else if model.daemonDown {
                 ContentUnavailableView("Daemon not running",
                                        systemImage: "bolt.slash",
@@ -149,19 +157,19 @@ struct SpotlightView: View {
 
     private func move(_ d: Int) {
         guard !model.results.isEmpty else { return }
-        selected = max(0, min(model.results.count - 1, selected + d))
+        session.selected = max(0, min(model.results.count - 1, session.selected + d))
     }
 
     private func openSelected() {
-        if model.results.indices.contains(selected) { FileActions.open(model.results[selected]) }
+        if model.results.indices.contains(session.selected) { FileActions.open(model.results[session.selected]) }
     }
 
     private func revealSelected() {
-        if model.results.indices.contains(selected) { FileActions.reveal(model.results[selected]) }
+        if model.results.indices.contains(session.selected) { FileActions.reveal(model.results[session.selected]) }
     }
 
     private func copyPathSelected() {
-        if model.results.indices.contains(selected) { FileActions.copyPath(model.results[selected]) }
+        if model.results.indices.contains(session.selected) { FileActions.copyPath(model.results[session.selected]) }
     }
 }
 
@@ -196,6 +204,7 @@ struct SpotlightRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 8)
             Text(kind)
                 .font(.system(size: 11))
