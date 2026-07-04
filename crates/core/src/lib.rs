@@ -76,6 +76,16 @@ impl Index {
         std::str::from_utf8(&self.name_arena[start..end]).expect("arena is UTF-8")
     }
 
+    /// Raw name bytes without UTF-8 validation. The search hot loop scans every
+    /// entry, so skipping `from_utf8`'s per-name validation matters; the ASCII
+    /// fast path works on bytes directly and only the non-ASCII slow path needs
+    /// a validated `&str` (rebuilt there via `from_utf8`).
+    fn name_bytes(&self, idx: u32) -> &[u8] {
+        let e = &self.entries[idx as usize];
+        let start = e.name_offset as usize;
+        &self.name_arena[start..start + e.name_len as usize]
+    }
+
     /// Build the absolute path of `idx` by walking parent_idx to a root.
     /// A root is `parent_idx == own idx`. Roots with an empty name represent
     /// the filesystem root "/"; non-empty root names become "/name".
@@ -295,10 +305,11 @@ impl Index {
             if self.tombstoned[i as usize] {
                 continue;
             }
-            let name = self.name_of(i);
             let hit = match mode {
-                Mode::Substr => substr_match(name, &query_norm, case_sensitive),
+                // Hot path: match on raw bytes, skipping per-name UTF-8 validation.
+                Mode::Substr => substr_match_bytes(self.name_bytes(i), &query_norm, case_sensitive),
                 Mode::Glob => {
+                    let name = self.name_of(i);
                     let name_norm = if case_sensitive {
                         nfc_only(name)
                     } else {
@@ -426,13 +437,19 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 /// The function internally normalizes `name_raw` to match the form of `query_norm`:
 /// NFC-lowercased when `case_sensitive == false`, NFC-only when `case_sensitive == true`.
 /// Caller must pass `query_norm` already normalized by the caller (e.g., by `search()`).
-/// Uses memchr to scan for the query's first byte.
+///
+/// Perf: the needle is normalized once per call (cheap). The per-name cost is what
+/// dominates a full scan, so ASCII names — the vast majority — take an allocation-free
+/// fast path: ASCII text is already NFC, so we match `name_raw`'s bytes directly with
+/// on-the-fly ASCII case folding. Only genuinely non-ASCII names pay for NFC.
 fn substr_match(name_raw: &str, query_norm: &str, case_sensitive: bool) -> bool {
-    let name_norm = if case_sensitive {
-        nfc_only(name_raw)
-    } else {
-        nfc_lower(name_raw)
-    };
+    substr_match_bytes(name_raw.as_bytes(), query_norm, case_sensitive)
+}
+
+/// Bytes-level substring match, the hot-loop entry point. `name_raw` is the raw
+/// (unvalidated) name bytes from the arena; only the non-ASCII slow path rebuilds
+/// a `&str` to NFC-normalize.
+fn substr_match_bytes(name_raw: &[u8], query_norm: &str, case_sensitive: bool) -> bool {
     let needle_owned;
     let needle: &[u8] = if case_sensitive {
         query_norm.as_bytes()
@@ -440,10 +457,23 @@ fn substr_match(name_raw: &str, query_norm: &str, case_sensitive: bool) -> bool 
         needle_owned = nfc_lower(query_norm);
         needle_owned.as_bytes()
     };
-    let hay = name_norm.as_bytes();
     if needle.is_empty() {
         return true;
     }
+
+    // Fast path: ASCII is already in NFC form, so no normalization/allocation.
+    if name_raw.is_ascii() {
+        return ascii_substr(name_raw, needle, case_sensitive);
+    }
+
+    // Slow path: non-ASCII names need NFC (and lowercase when case-insensitive).
+    let name_str = std::str::from_utf8(name_raw).expect("arena is UTF-8");
+    let name_norm = if case_sensitive {
+        nfc_only(name_str)
+    } else {
+        nfc_lower(name_str)
+    };
+    let hay = name_norm.as_bytes();
     if needle.len() > hay.len() {
         return false;
     }
@@ -460,6 +490,47 @@ fn substr_match(name_raw: &str, query_norm: &str, case_sensitive: bool) -> bool 
         from = start + 1;
     }
     false
+}
+
+/// Allocation-free substring search over an ASCII haystack.
+/// `needle` is already normalized by the caller (lowercased when `!case_sensitive`).
+/// When case-insensitive, each haystack byte is folded to ASCII-lowercase on the fly;
+/// memchr (searching both cases of the needle's first byte) skips non-candidate spans.
+/// A non-ASCII needle byte simply never matches an ASCII haystack, so this stays correct
+/// for cross-script queries.
+fn ascii_substr(hay: &[u8], needle: &[u8], case_sensitive: bool) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > hay.len() {
+        return false;
+    }
+    let matches_at = |start: usize| -> bool {
+        (0..needle.len()).all(|k| {
+            let hb = hay[start + k];
+            let hb = if case_sensitive { hb } else { hb.to_ascii_lowercase() };
+            hb == needle[k]
+        })
+    };
+    let first = needle[0];
+    let first_up = first.to_ascii_uppercase();
+    let mut from = 0;
+    loop {
+        let rel = if case_sensitive || first_up == first {
+            memchr::memchr(first, &hay[from..])
+        } else {
+            memchr::memchr2(first, first_up, &hay[from..])
+        };
+        let Some(pos) = rel else { return false };
+        let start = from + pos;
+        if start + needle.len() > hay.len() {
+            return false;
+        }
+        if matches_at(start) {
+            return true;
+        }
+        from = start + 1;
+    }
 }
 
 #[cfg(test)]
